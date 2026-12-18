@@ -44,9 +44,9 @@ memory:
   user_profile_enabled: false
 ```
 
-To bring existing memories (for example from `MEMORY.md` / `USER.md`) across, give the agent the
-prompt in [`MIGRATING.md`](MIGRATING.md) **before** installing; it writes them as progressive-memory
-files, ready for the plugin's first start.
+To bring existing memories (for example from `MEMORY.md` / `USER.md`) across, follow
+[`MIGRATING.md`](MIGRATING.md) after selecting the plugin and before turning built-in memory off;
+the agent copies them with the plugin's own tools.
 
 ## How it works
 
