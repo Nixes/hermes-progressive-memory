@@ -44,6 +44,10 @@ memory:
   user_profile_enabled: false
 ```
 
+To bring existing memories (for example from `MEMORY.md` / `USER.md`) across, give the agent the
+prompt in [`MIGRATING.md`](MIGRATING.md) **before** installing; it writes them as progressive-memory
+files, ready for the plugin's first start.
+
 ## How it works
 
 Memories live in one directory, `$HERMES_HOME/progressive-memory/`, one file per memory, named
