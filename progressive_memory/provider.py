@@ -79,7 +79,7 @@ class ProgressiveMemoryProvider(MemoryProvider):
         )
         self._session = _Session(
             store=store,
-            renderer=IndexRenderer(config.index_max_chars, OVERFLOW_HINT),
+            renderer=IndexRenderer(config.index_max_lines, config.index_max_characters, OVERFLOW_HINT),
             dispatcher=ToolDispatcher(
                 [
                     ReadTool(store),

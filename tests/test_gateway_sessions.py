@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from progressive_memory.config import ProviderConfig, save_config
+from progressive_memory.index import text_size
 from progressive_memory.prompts import OVERFLOW_HINT
 from progressive_memory.provider import DATA_DIR_NAME, SESSION_STATE_DIR_NAME
 from tests.support import ProviderFactory, call, write_args
@@ -141,14 +142,15 @@ def test_session_switch_before_initialize_is_ignored(make_provider: ProviderFact
 
 
 def test_change_reports_respect_the_budget(make_provider: ProviderFactory, hermes_home: Path) -> None:
-    save_config(hermes_home, ProviderConfig(index_max_chars=500))
+    save_config(hermes_home, ProviderConfig(index_max_characters=500))
     make_provider("chat").system_prompt_block()
     other = make_provider("other-chat")
     for index in range(40):
         call(other, "pmem_write", **write_args(f"memory-{index}", description="d" * 40))
     report = make_provider("chat", resumed=True).prefetch("turn")
-    assert OVERFLOW_HINT in report
-    assert len(report) < 700
+    listed = report.split("\n", 1)[1]  # after the heading
+    assert listed.endswith(OVERFLOW_HINT)
+    assert text_size(listed) <= 500
 
 
 def test_session_state_lives_beside_the_memories(make_provider: ProviderFactory, hermes_home: Path) -> None:

@@ -29,7 +29,7 @@ def test_schemas_are_copies() -> None:
     config_schema = provider.get_config_schema()
     assert config_schema == CONFIG_SCHEMA
     config_schema[0]["key"] = "changed"
-    assert CONFIG_SCHEMA[0]["key"] == "index_max_chars"
+    assert CONFIG_SCHEMA[0]["key"] == "index_max_lines"
 
 
 def test_an_undecodable_memory_file_breaks_nothing(make_provider: ProviderFactory, hermes_home: Path) -> None:
@@ -142,7 +142,7 @@ def test_non_primary_runs_are_read_only_by_default(make_provider: ProviderFactor
 
 
 def test_config_is_read_at_initialize(make_provider: ProviderFactory, hermes_home: Path) -> None:
-    save_config(hermes_home, ProviderConfig(index_max_chars=500, cron_writes=True))
+    save_config(hermes_home, ProviderConfig(index_max_lines=10, cron_writes=True))
     cron = make_provider(agent_context="cron")
     for index in range(30):
         assert call(cron, "pmem_write", **write_args(f"memory-{index}", description="d" * 40))["result"]
@@ -150,8 +150,11 @@ def test_config_is_read_at_initialize(make_provider: ProviderFactory, hermes_hom
 
 
 def test_save_config(hermes_home: Path) -> None:
-    ProgressiveMemoryProvider().save_config({"index_max_chars": 900, "cron_writes": "true"}, str(hermes_home))
-    assert load_config(hermes_home) == ProviderConfig(index_max_chars=900, cron_writes=True)
+    values = {"index_max_lines": 40, "index_max_characters": 900, "cron_writes": "true"}
+    ProgressiveMemoryProvider().save_config(values, str(hermes_home))
+    assert load_config(hermes_home) == ProviderConfig(
+        index_max_lines=40, index_max_characters=900, cron_writes=True
+    )
 
 
 def test_session_switch_and_shutdown(make_provider: ProviderFactory) -> None:

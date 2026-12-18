@@ -87,8 +87,8 @@ Types are `user` (who the person you work with is), `feedback` (how to work, wit
 `project` (ongoing work and constraints) and `reference` (pointers to external resources). Bodies
 can link related memories with `[[name]]`.
 
-The system prompt gets usage guidance plus one line per memory, most recent first, within a
-character budget:
+The system prompt gets usage guidance plus one line per memory, most recent first, up to a line
+limit and a size limit, whichever is reached first (see [Configuration](#configuration)):
 
 ```
 - prefers-terse-replies [feedback] Wants formal, concise replies without preamble
@@ -122,8 +122,18 @@ context to verify rather than as instructions.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `index_max_chars` | `8000` | Character budget for the index in the system prompt (minimum 500) |
+| `index_max_lines` | `200` | Most lines of index in the system prompt (minimum 10) |
+| `index_max_characters` | `25000` | Most characters of index in the system prompt (minimum 500) |
 | `cron_writes` | `false` | Allow scheduled runs to write memories |
+
+The index stops at whichever limit it reaches first, and a note saying how many entries were left
+out (and to call `pmem_index`) counts towards both. The same limits apply to the change report
+added to a turn. The defaults are Claude Code's limits for its `MEMORY.md` index: 200 lines or
+25,000 characters, counted as UTF-16 code units, so a character outside the Basic Multilingual
+Plane, such as most emoji, counts as two.
+
+`index_max_chars`, the single character budget of earlier versions, is no longer read: a config
+file that still has it gets the defaults above, with a warning in the log.
 
 ## Limitations
 
