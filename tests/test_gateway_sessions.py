@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from progressive_memory.config import ProviderConfig, save_config
 from progressive_memory.prompts import OVERFLOW_HINT
 from progressive_memory.provider import DATA_DIR_NAME, SESSION_STATE_DIR_NAME
@@ -69,6 +71,54 @@ def test_reset_starts_from_the_current_index(make_provider: ProviderFactory) -> 
     provider.on_session_switch("new", reset=True)
     assert provider.prefetch("turn") == ""
     assert make_provider("new", resumed=True).prefetch("turn") == ""
+
+
+def test_resume_keeps_the_resumed_conversations_state(make_provider: ProviderFactory) -> None:
+    make_provider("old").system_prompt_block()
+    call(make_provider("other-chat"), "pmem_write", **write_args("added-while-away"))
+    provider = make_provider("current")
+    provider.system_prompt_block()  # the current conversation already lists the new memory
+    provider.on_session_switch("old", parent_session_id="current", reset=False, reason="resume")
+    assert "added-while-away" in provider.prefetch("turn")
+    assert "added-while-away" in make_provider("old", resumed=True).prefetch("turn")
+    assert make_provider("current", resumed=True).prefetch("turn") == ""
+
+
+def test_resume_of_a_session_without_state_takes_the_current_index(make_provider: ProviderFactory) -> None:
+    provider = make_provider("current")
+    provider.system_prompt_block()
+    call(make_provider("other-chat"), "pmem_write", **write_args("existing"))
+    provider.on_session_switch("from-before-the-plugin", parent_session_id="current", reason="resume")
+    assert provider.prefetch("turn") == ""
+    assert make_provider("from-before-the-plugin", resumed=True).prefetch("turn") == ""
+
+
+def test_branch_carries_state_to_the_new_session_id(make_provider: ProviderFactory) -> None:
+    provider = make_provider("parent")
+    provider.system_prompt_block()
+    call(make_provider("other-chat"), "pmem_write", **write_args("from-elsewhere"))
+    provider.on_session_switch("branch", parent_session_id="parent", reset=False, reason="branch")
+    assert "from-elsewhere" in make_provider("branch", resumed=True).prefetch("turn")
+
+
+def test_undo_keeps_the_conversations_state(make_provider: ProviderFactory) -> None:
+    provider = make_provider("chat")
+    provider.system_prompt_block()
+    call(make_provider("other-chat"), "pmem_write", **write_args("from-elsewhere"))
+    provider.on_session_switch("chat", parent_session_id="", reset=False, rewound=True)
+    assert "from-elsewhere" in provider.prefetch("turn")
+
+
+@pytest.mark.parametrize("context", ["cron", "subagent", "flush"])
+def test_non_primary_runs_leave_no_session_files(
+    make_provider: ProviderFactory, hermes_home: Path, context: str
+) -> None:
+    provider = make_provider("run", agent_context=context)
+    provider.system_prompt_block()
+    call(make_provider("other-chat"), "pmem_write", **write_args("from-elsewhere"))
+    assert "from-elsewhere" in provider.prefetch("turn")
+    state_dir = hermes_home / DATA_DIR_NAME / SESSION_STATE_DIR_NAME
+    assert len(list(state_dir.glob("*.json"))) == 1  # only other-chat's
 
 
 def test_session_switch_before_initialize_is_ignored(make_provider: ProviderFactory) -> None:

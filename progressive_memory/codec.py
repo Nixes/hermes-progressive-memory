@@ -99,11 +99,14 @@ def _text(fields: dict[str, Any], key: str) -> str:
 
 
 def _split(text: str) -> tuple[str, str]:
-    """Return (frontmatter, body). Tolerates a UTF-8 BOM and Windows line endings."""
+    """Return (frontmatter, body). Tolerates a UTF-8 BOM and Windows line endings.
+
+    Delimiters must start at the first column: an indented ``---`` is content of a block scalar.
+    """
     lines = text.removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
-    if not lines or lines[0].strip() != _DELIMITER:
+    if not lines or lines[0].rstrip() != _DELIMITER:
         raise InvalidMemoryError("file does not start with frontmatter")
     for end in range(1, len(lines)):
-        if lines[end].strip() == _DELIMITER:
+        if lines[end].rstrip() == _DELIMITER:
             return "\n".join(lines[1:end]), "\n".join(lines[end + 1 :]).strip()
     raise InvalidMemoryError("frontmatter is not closed")

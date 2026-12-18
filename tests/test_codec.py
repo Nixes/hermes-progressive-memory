@@ -74,6 +74,16 @@ def test_decode_accepts_hand_edited_files() -> None:
     assert decoded.body == "Body text"
 
 
+def test_indented_delimiter_inside_a_block_scalar_does_not_close_the_frontmatter() -> None:
+    text = (
+        "---\nname: x\ndescription: |\n  first line\n  ---\n  after the dashes\n"
+        "type: user\nupdated: 2026-01-01\n---\n\nBody\n"
+    )
+    decoded = codec.decode(text)
+    assert decoded.header.description == "first line --- after the dashes"
+    assert decoded.body == "Body"
+
+
 _VALID_FIELDS = "name: x\ndescription: d\ntype: user\nupdated: 2026-01-01\n"
 
 

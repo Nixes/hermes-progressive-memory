@@ -30,13 +30,31 @@ def test_save_then_load_round_trips(tmp_path: Path) -> None:
     assert json.loads(config_path(tmp_path / "nested").read_text(encoding="utf-8")) == asdict(config)
 
 
-@pytest.mark.parametrize("content", ["{not json", "[1, 2]", '"text"'])
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"{not json", "Ignoring unreadable"),
+        (b'{"index_max_chars": "caf\xe9"}', "Ignoring unreadable"),
+        (b"[1, 2]", "expected a JSON object"),
+        (b'"text"', "expected a JSON object"),
+    ],
+)
 def test_unusable_file_falls_back_to_defaults(
-    tmp_path: Path, content: str, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, content: bytes, message: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    config_path(tmp_path).write_text(content, encoding="utf-8")
+    config_path(tmp_path).write_bytes(content)
     with caplog.at_level(logging.WARNING):
         assert load_config(tmp_path) == ProviderConfig()
+    assert message in caplog.text
+
+
+@pytest.mark.parametrize("value", [False, True, float("inf"), float("nan"), "lots", [8000]])
+def test_invalid_index_budget_falls_back_with_a_warning(
+    value: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert ProviderConfig.from_mapping({"index_max_chars": value}) == ProviderConfig()
+    assert "Ignoring invalid index_max_chars" in caplog.text
 
 
 @pytest.mark.parametrize(

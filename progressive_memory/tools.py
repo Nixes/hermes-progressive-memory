@@ -53,6 +53,10 @@ def _string(args: Mapping[str, Any], key: str) -> str:
     value = args.get(key)
     if not isinstance(value, str) or not value.strip():
         raise ToolArgumentError(f"'{key}' must be a non-empty string")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # lone surrogates: the file could not be written
+        raise ToolArgumentError(f"'{key}' is not valid Unicode text") from None
     return value.strip()
 
 
@@ -189,13 +193,16 @@ class ToolDispatcher:
     def __init__(self, tools: list[MemoryTool]) -> None:
         self._tools: dict[str, MemoryTool] = {str(tool.SCHEMA["name"]): tool for tool in tools}
 
-    def dispatch(self, tool_name: str, args: Mapping[str, Any]) -> str:
+    def dispatch(self, tool_name: str, args: object) -> str:
+        """Run a tool and return its JSON result. Never raises for bad input or storage errors."""
         tool = self._tools.get(tool_name)
         if tool is None:
             return json.dumps({"error": f"unknown tool {tool_name!r}"})
+        if not isinstance(args, Mapping):
+            return json.dumps({"error": "tool arguments must be a JSON object"})
         try:
             result = tool.handle(args)
-        except (ToolArgumentError, InvalidMemoryError) as error:
+        except (ToolArgumentError, InvalidMemoryError, UnicodeError) as error:
             result = {"error": str(error)}
         except OSError as error:
             logger.warning("Memory tool %s failed: %s", tool_name, error)

@@ -24,16 +24,23 @@ class ProviderConfig:
     @classmethod
     def from_mapping(cls, values: dict[str, Any]) -> ProviderConfig:
         defaults = cls()
-        try:
-            index_max_chars = max(
-                MIN_INDEX_CHARS, int(values.get("index_max_chars", defaults.index_max_chars))
-            )
-        except (TypeError, ValueError):
-            index_max_chars = defaults.index_max_chars
         return cls(
-            index_max_chars=index_max_chars,
+            index_max_chars=_as_index_chars(values.get("index_max_chars"), defaults.index_max_chars),
             cron_writes=_as_bool(values.get("cron_writes", defaults.cron_writes)),
         )
+
+
+def _as_index_chars(value: object, default: int) -> int:
+    if value is None:
+        return default
+    # bool is an int subclass; ``true`` is a mistake, not a budget of one character.
+    if not isinstance(value, bool):
+        try:
+            return max(MIN_INDEX_CHARS, int(value))  # type: ignore[call-overload]
+        except (TypeError, ValueError, OverflowError):
+            pass
+    logger.warning("Ignoring invalid index_max_chars %r; using %d", value, default)
+    return default
 
 
 def _as_bool(value: object) -> bool:
@@ -52,10 +59,13 @@ def load_config(hermes_home: Path) -> ProviderConfig:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return ProviderConfig()
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:  # ValueError covers bad JSON and bad UTF-8
         logger.warning("Ignoring unreadable %s: %s", path, error)
         return ProviderConfig()
-    return ProviderConfig.from_mapping(raw if isinstance(raw, dict) else {})
+    if not isinstance(raw, dict):
+        logger.warning("Ignoring %s: expected a JSON object", path)
+        return ProviderConfig()
+    return ProviderConfig.from_mapping(raw)
 
 
 def save_config(hermes_home: Path, config: ProviderConfig) -> None:

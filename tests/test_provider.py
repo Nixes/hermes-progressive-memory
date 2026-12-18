@@ -23,11 +23,30 @@ def test_schemas_are_copies() -> None:
     schemas = provider.get_tool_schemas()
     assert schemas == TOOL_SCHEMAS
     schemas[0]["name"] = "changed"
+    schemas[0]["parameters"]["required"].append("changed")
     assert TOOL_SCHEMAS[0]["name"] == "pmem_read"
+    assert provider.get_tool_schemas()[0]["parameters"]["required"] == ["name"]
     config_schema = provider.get_config_schema()
     assert config_schema == CONFIG_SCHEMA
     config_schema[0]["key"] = "changed"
     assert CONFIG_SCHEMA[0]["key"] == "index_max_chars"
+
+
+def test_an_undecodable_memory_file_breaks_nothing(make_provider: ProviderFactory, hermes_home: Path) -> None:
+    provider = make_provider("chat")
+    call(provider, "pmem_write", **write_args("good"))
+    (hermes_home / DATA_DIR_NAME / "latin-1.md").write_bytes(b"---\nname: caf\xe9\n---\n")
+    assert "- good [user]" in make_provider("chat").system_prompt_block()
+    assert provider.prefetch("turn") == ""
+    assert "not valid UTF-8" in call(provider, "pmem_read", name="latin-1")["error"]
+
+
+def test_tool_calls_with_bad_input_return_errors(make_provider: ProviderFactory) -> None:
+    provider = make_provider("chat")
+    not_a_mapping = json.loads(provider.handle_tool_call("pmem_read", ["name"]))  # type: ignore[arg-type]
+    assert not_a_mapping == {"error": "tool arguments must be a JSON object"}
+    surrogate = call(provider, "pmem_write", **write_args(body="broken \ud800 text"))
+    assert surrogate == {"error": "'body' is not valid Unicode text"}
 
 
 def test_uninitialized_provider_is_inert() -> None:

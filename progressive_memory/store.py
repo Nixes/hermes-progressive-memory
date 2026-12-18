@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 
 _SUFFIX = ".md"
 
-DirectorySignature = tuple[tuple[str, int, int], ...]
+FileSignature = tuple[int, int, int]
+"""(mtime_ns, size, inode): a file is re-read when any of these changes. Atomic writes replace the
+file, which changes its inode even when the size and modification time come out the same."""
 
 
 class WriteOutcome(StrEnum):
@@ -44,29 +46,54 @@ class MemoryStore(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class _CachedListing:
-    signature: DirectorySignature
-    headers: list[MemoryHeader]
+class _CachedHeader:
+    signature: FileSignature
+    header: MemoryHeader | None  # None: the file is unreadable as a memory; it was logged once
+
+
+class HeaderCache:
+    """Parsed headers per directory and file, shared by every store in the process.
+
+    The gateway builds a fresh provider, and so a fresh store, for each turn; a cache held by the
+    store would be cold on every turn and each turn would parse every memory file again.
+    """
+
+    def __init__(self) -> None:
+        self._directories: dict[Path, dict[str, _CachedHeader]] = {}
+        self._lock = threading.Lock()
+
+    def entries(self, directory: Path) -> dict[str, _CachedHeader]:
+        with self._lock:
+            return dict(self._directories.get(directory, {}))
+
+    def replace(self, directory: Path, entries: dict[str, _CachedHeader]) -> None:
+        with self._lock:
+            self._directories[directory] = entries
+
+
+SHARED_HEADER_CACHE = HeaderCache()
 
 
 class FileMemoryStore:
-    def __init__(self, root: Path, codec: MemoryCodec) -> None:
-        self._root = root
-        self._codec = codec
-        self._cache: _CachedListing | None = None
-        self._lock = threading.Lock()
+    def __init__(self, root: Path, codec: MemoryCodec, cache: HeaderCache = SHARED_HEADER_CACHE) -> None:
         root.mkdir(parents=True, exist_ok=True)
+        self._root = root
+        self._cache_key = root.resolve()
+        self._codec = codec
+        self._cache = cache
 
     def list_headers(self) -> list[MemoryHeader]:
-        signature = self._signature()
-        with self._lock:
-            cached = self._cache
-            if cached is not None and cached.signature == signature:
-                return list(cached.headers)
-        headers = [record.header for record in self._read_all()]
-        with self._lock:
-            self._cache = _CachedListing(signature=signature, headers=headers)
-        return list(headers)
+        """Headers of every valid memory, sorted by name. One stat per file; a file is parsed only
+        when it is new or has changed since this process last parsed it."""
+        previous = self._cache.entries(self._cache_key)
+        current: dict[str, _CachedHeader] = {}
+        for file_name, signature in self._scan():
+            cached = previous.get(file_name)
+            if cached is None or cached.signature != signature:
+                cached = _CachedHeader(signature, self._load_header(self._root / file_name))
+            current[file_name] = cached
+        self._cache.replace(self._cache_key, current)
+        return [entry.header for _, entry in sorted(current.items()) if entry.header is not None]
 
     def read(self, name: str) -> MemoryRecord | None:
         path = self._path(name)
@@ -74,6 +101,8 @@ class FileMemoryStore:
             text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
+        except UnicodeDecodeError as error:
+            raise InvalidMemoryError(f"memory {name!r} is not valid UTF-8: {error.reason}") from None
         return self._decode(path, name, text)
 
     def write(self, record: MemoryRecord) -> WriteOutcome:
@@ -102,22 +131,27 @@ class FileMemoryStore:
         )
         return dataclasses.replace(record, header=dataclasses.replace(record.header, name=name))
 
-    def _read_all(self) -> list[MemoryRecord]:
-        records: list[MemoryRecord] = []
-        for path in sorted(self._root.glob(f"*{_SUFFIX}")):
-            try:
-                name = validate_name(path.stem)
-                records.append(self._decode(path, name, path.read_text(encoding="utf-8")))
-            except (OSError, InvalidMemoryError) as error:
-                logger.warning("Skipping unreadable memory file %s: %s", path, error)
-        return records
+    def _load_header(self, path: Path) -> MemoryHeader | None:
+        try:
+            name = validate_name(path.stem)
+            return self._decode(path, name, path.read_text(encoding="utf-8")).header
+        except (OSError, UnicodeDecodeError, InvalidMemoryError) as error:
+            logger.warning("Skipping unreadable memory file %s: %s", path, error)
+            return None
 
-    def _signature(self) -> DirectorySignature:
-        """Cheap change detector: one stat per file, catches hand edits as well as tool writes."""
-        entries: list[tuple[str, int, int]] = []
+    def _scan(self) -> list[tuple[str, FileSignature]]:
+        """Memory files and their signatures. A file removed during the scan is left out."""
+        found: list[tuple[str, FileSignature]] = []
         with os.scandir(self._root) as iterator:
             for entry in iterator:
-                if entry.is_file() and entry.name.endswith(_SUFFIX):
+                if not entry.name.endswith(_SUFFIX):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
                     stat = entry.stat()
-                    entries.append((entry.name, stat.st_mtime_ns, stat.st_size))
-        return tuple(sorted(entries))
+                    # DirEntry.stat() reports no inode on Windows; inode() fetches it there.
+                    found.append((entry.name, (stat.st_mtime_ns, stat.st_size, entry.inode())))
+                except OSError:
+                    continue
+        return found

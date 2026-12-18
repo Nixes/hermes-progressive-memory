@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -28,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 _FORMAT_VERSION = 1
 DEFAULT_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+DEFAULT_PRUNE_INTERVAL_SECONDS = 24 * 60 * 60
+_PRUNE_MARKER = ".last-prune"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,19 +45,36 @@ class SessionStateStore(Protocol):
     def save(self, session_id: str, snapshot: SessionSnapshot) -> None: ...
 
 
+class InMemorySessionStateStore:
+    """State that lives only as long as the provider instance: for runs that end with their
+    instance (cron, subagents, flushes), so they leave no files behind."""
+
+    def __init__(self) -> None:
+        self._snapshots: dict[str, SessionSnapshot] = {}
+
+    def load(self, session_id: str) -> SessionSnapshot | None:
+        return self._snapshots.get(session_id)
+
+    def save(self, session_id: str, snapshot: SessionSnapshot) -> None:
+        self._snapshots[session_id] = snapshot
+
+
 class FileSessionStateStore:
     """One JSON file per session id, named by its hash. Files untouched for ``max_age_seconds`` are
-    pruned the first time this instance saves."""
+    pruned on the first save of an instance, at most once per ``prune_interval_seconds`` across
+    instances: the gateway builds an instance per turn, and a full scan per turn is wasted work."""
 
     def __init__(
         self,
         root: Path,
         *,
         max_age_seconds: float = DEFAULT_MAX_AGE_SECONDS,
+        prune_interval_seconds: float = DEFAULT_PRUNE_INTERVAL_SECONDS,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._root = root
         self._max_age_seconds = max_age_seconds
+        self._prune_interval_seconds = prune_interval_seconds
         self._clock = clock
         self._pruned = False
 
@@ -72,11 +92,32 @@ class FileSessionStateStore:
         atomic_write_text(self._path(session_id), json.dumps(_encode(snapshot), sort_keys=True))
         if not self._pruned:
             self._pruned = True
-            self._prune()
+            if self._prune_due():
+                self._prune()
 
     def _path(self, session_id: str) -> Path:
         digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
         return self._root / f"{digest}.json"
+
+    def _prune_due(self) -> bool:
+        """Claim the next prune through a marker file's modification time."""
+        marker = self._root / _PRUNE_MARKER
+        now = self._clock()
+        try:
+            if now - marker.stat().st_mtime < self._prune_interval_seconds:
+                return False
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            logger.debug("Could not check the session state prune marker: %s", error)
+            return False
+        try:
+            marker.touch()
+            os.utime(marker, (now, now))
+        except OSError as error:
+            logger.debug("Could not update the session state prune marker: %s", error)
+            return False
+        return True
 
     def _prune(self) -> None:
         cutoff = self._clock() - self._max_age_seconds
@@ -161,10 +202,33 @@ class SessionTracker:
             )
             self._save()
 
-    def switch(self, new_session_id: str) -> None:
-        """Carry the state to a new session id (compression, branching), without resetting it."""
+    def switch(
+        self, new_session_id: str, *, carry: bool, current: Callable[[], dict[str, MemoryHeader]]
+    ) -> None:
+        """Follow the conversation to another session id.
+
+        A saved state for that id always wins: it belongs to a conversation that was shown its own
+        index (``/resume`` of a known session). Without one, the state is carried over when the same
+        conversation continues under the new id (compression, ``/branch``), or taken from the index
+        as it is now when it is another conversation.
+        """
+        with self._lock:
+            if new_session_id == self._session_id:
+                return
+            saved = self._store.load(new_session_id)
+            self._session_id = new_session_id
+            if saved is not None:
+                self._snapshot = saved
+                return
+            if not carry:
+                self._snapshot = SessionSnapshot(baseline=current())
+            self._save()
+
+    def restart(self, new_session_id: str, baseline: dict[str, MemoryHeader]) -> None:
+        """Start a new conversation under ``new_session_id`` from ``baseline``."""
         with self._lock:
             self._session_id = new_session_id
+            self._snapshot = SessionSnapshot(baseline=baseline)
             self._save()
 
     def changes(self, current: dict[str, MemoryHeader]) -> IndexChanges:

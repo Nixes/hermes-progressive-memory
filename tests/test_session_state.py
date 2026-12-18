@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from progressive_memory.models import MemoryHeader
-from progressive_memory.session_state import FileSessionStateStore, SessionSnapshot, SessionTracker
+from progressive_memory.session_state import (
+    FileSessionStateStore,
+    InMemorySessionStateStore,
+    SessionSnapshot,
+    SessionTracker,
+)
 from tests.support import record
 
 
@@ -45,7 +50,7 @@ def test_save_then_load_round_trips(tmp_path: Path) -> None:
 
 def test_session_ids_map_to_safe_file_names(tmp_path: Path) -> None:
     FileSessionStateStore(tmp_path).save("../../etc/passwd: weird id", SessionSnapshot(baseline={}))
-    (only,) = tmp_path.iterdir()
+    (only,) = tmp_path.glob("*.json")
     assert only.suffix == ".json"
     assert only.stem.isalnum()
 
@@ -82,21 +87,72 @@ def test_other_format_versions_are_ignored(tmp_path: Path) -> None:
     assert store.load("s") is None
 
 
+def _aged_file(path: Path, now: float, age: float) -> Path:
+    path.write_text("{}", encoding="utf-8")
+    os.utime(path, (now - age, now - age))
+    return path
+
+
 def test_old_state_files_are_pruned_on_first_save(tmp_path: Path) -> None:
     now = 1_000_000_000.0
-    old = tmp_path / "old.json"
-    recent = tmp_path / "recent.json"
-    for path, age in ((old, 100.0), (recent, 10.0)):
-        path.write_text("{}", encoding="utf-8")
-        os.utime(path, (now - age, now - age))
+    old = _aged_file(tmp_path / "old.json", now, 100.0)
+    recent = _aged_file(tmp_path / "recent.json", now, 10.0)
     store = FileSessionStateStore(tmp_path, max_age_seconds=50.0, clock=lambda: now)
     store.save("s", SessionSnapshot(baseline={}))
     assert not old.exists()
     assert recent.exists()
-    old.write_text("{}", encoding="utf-8")
-    os.utime(old, (now - 100.0, now - 100.0))
+    _aged_file(old, now, 100.0)
     store.save("s", SessionSnapshot(baseline={}))
-    assert old.exists()  # pruning runs once per store instance
+    assert old.exists()  # pruning runs at most once per store instance
+
+
+def test_pruning_is_throttled_across_instances(tmp_path: Path) -> None:
+    clock = [1_000_000_000.0]
+
+    def make() -> FileSessionStateStore:
+        return FileSessionStateStore(
+            tmp_path, max_age_seconds=50.0, prune_interval_seconds=1000.0, clock=lambda: clock[0]
+        )
+
+    make().save("s", SessionSnapshot(baseline={}))
+    old = _aged_file(tmp_path / "old.json", clock[0], 100.0)
+    make().save("s", SessionSnapshot(baseline={}))
+    assert old.exists()  # the last prune was too recent
+    clock[0] += 1001.0
+    make().save("s", SessionSnapshot(baseline={}))
+    assert not old.exists()
+
+
+def test_an_unusable_prune_marker_skips_pruning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = _aged_file(tmp_path / "old.json", 1_000_000_000.0, 100.0)
+
+    def refuse(self: Path, mode: int = 0o666, exist_ok: bool = True) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "touch", refuse)
+    FileSessionStateStore(tmp_path, max_age_seconds=1.0).save("s", SessionSnapshot(baseline={}))
+    monkeypatch.undo()
+    assert old.exists()
+
+    original_stat = Path.stat
+
+    def stat_failing_for_marker(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if self.name == ".last-prune":
+            raise PermissionError("denied")
+        return original_stat(self, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", stat_failing_for_marker)
+    FileSessionStateStore(tmp_path, max_age_seconds=1.0).save("s", SessionSnapshot(baseline={}))
+    monkeypatch.undo()
+    assert old.exists()
+
+
+def test_in_memory_store_round_trips() -> None:
+    store = InMemorySessionStateStore()
+    assert store.load("s") is None
+    snapshot = SessionSnapshot(baseline=_headers("a"))
+    store.save("s", snapshot)
+    assert store.load("s") == snapshot
 
 
 def test_pruning_failures_do_not_fail_the_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,10 +201,43 @@ def test_tracker_rebaseline_clears_own_writes() -> None:
     assert [h.name for h in tracker.changes(_headers("a", "b")).added] == ["a"]
 
 
-def test_tracker_switch_saves_under_the_new_id() -> None:
+def test_tracker_switch_carries_state_to_a_new_id() -> None:
     store = RecordingStore()
     tracker = SessionTracker(store, "old", SessionSnapshot(baseline=_headers("a")))
-    tracker.switch("new")
+    tracker.switch("new", carry=True, current=lambda: pytest.fail("not needed"))
+    assert store.saved == [("new", SessionSnapshot(baseline=_headers("a")))]
+
+
+def test_tracker_switch_without_carry_takes_the_current_index() -> None:
+    store = RecordingStore()
+    tracker = SessionTracker(store, "old", SessionSnapshot(baseline=_headers("a")))
+    tracker.switch("other", carry=False, current=lambda: _headers("a", "b"))
+    assert store.saved == [("other", SessionSnapshot(baseline=_headers("a", "b")))]
+
+
+@pytest.mark.parametrize("carry", [True, False])
+def test_tracker_switch_adopts_saved_state_without_overwriting_it(carry: bool) -> None:
+    store = RecordingStore()
+    store.loaded = SessionSnapshot(baseline=_headers("a"))
+    tracker = SessionTracker(store, "current", SessionSnapshot(baseline=_headers("a", "b")))
+    tracker.switch("resumed", carry=carry, current=lambda: pytest.fail("not needed"))
+    assert store.saved == []
+    assert [h.name for h in tracker.changes(_headers("a", "b")).added] == ["b"]
+
+
+def test_tracker_switch_to_the_same_id_changes_nothing() -> None:
+    store = RecordingStore()
+    store.loaded = SessionSnapshot(baseline={})
+    tracker = SessionTracker(store, "s", SessionSnapshot(baseline=_headers("a")))
+    tracker.switch("s", carry=True, current=lambda: pytest.fail("not needed"))
+    assert store.saved == []
+    assert tracker.changes(_headers("a")).is_empty()
+
+
+def test_tracker_restart_saves_the_new_baseline_once() -> None:
+    store = RecordingStore()
+    tracker = SessionTracker(store, "old", SessionSnapshot(baseline={}, own_writes=frozenset({"a"})))
+    tracker.restart("new", _headers("a"))
     assert store.saved == [("new", SessionSnapshot(baseline=_headers("a")))]
 
 

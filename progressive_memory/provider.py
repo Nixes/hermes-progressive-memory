@@ -3,6 +3,7 @@ state; storage, rendering, policy and tools live in their own modules."""
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -15,13 +16,20 @@ from .config import CONFIG_SCHEMA, ProviderConfig, load_config, save_config
 from .index import IndexRenderer, snapshot
 from .policy import PRIMARY_CONTEXT, AgentContextWritePolicy
 from .prompts import OVERFLOW_HINT, changes_block, system_block
-from .session_state import FileSessionStateStore, SessionTracker
+from .session_state import (
+    FileSessionStateStore,
+    InMemorySessionStateStore,
+    SessionStateStore,
+    SessionTracker,
+)
 from .store import FileMemoryStore, MemoryStore
 from .tools import TOOL_SCHEMAS, DeleteTool, IndexTool, ReadTool, ToolDispatcher, WriteTool
 
 PROVIDER_NAME = "progressive-memory"
 DATA_DIR_NAME = "progressive-memory"
 SESSION_STATE_DIR_NAME = ".sessions"
+# The ``reason`` Hermes passes to on_session_switch for /resume (hermes_cli/cli_session_switch.py).
+RESUME_REASON = "resume"
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,8 +66,14 @@ class ProgressiveMemoryProvider(MemoryProvider):
         data_dir = hermes_home / DATA_DIR_NAME
         store = FileMemoryStore(data_dir, YamlFrontmatterCodec())
         policy = AgentContextWritePolicy(agent_context=agent_context, config=config)
+        # Only primary conversations span provider instances; other runs end with this instance.
+        state_store: SessionStateStore = (
+            FileSessionStateStore(data_dir / SESSION_STATE_DIR_NAME)
+            if agent_context == PRIMARY_CONTEXT
+            else InMemorySessionStateStore()
+        )
         tracker = SessionTracker.resume(
-            FileSessionStateStore(data_dir / SESSION_STATE_DIR_NAME),
+            state_store,
             session_id,
             current=lambda: snapshot(store.list_headers()),
         )
@@ -113,11 +127,18 @@ class ProgressiveMemoryProvider(MemoryProvider):
         session = self._session
         if session is None:
             return
-        # Compression and branching continue the conversation under a new id: carry its state.
-        session.tracker.switch(new_session_id)
+        store = session.store
         if reset:
-            # A new conversation starts from the index as it is now.
-            session.tracker.rebaseline(snapshot(session.store.list_headers()))
+            # /new: a new conversation starts from the index as it is now.
+            session.tracker.restart(new_session_id, snapshot(store.list_headers()))
+            return
+        # Compression and /branch continue this conversation under a new id, so its state is
+        # carried; /resume returns to another conversation, which keeps its own.
+        session.tracker.switch(
+            new_session_id,
+            carry=kwargs.get("reason") != RESUME_REASON,
+            current=lambda: snapshot(store.list_headers()),
+        )
 
     def shutdown(self) -> None:
         self._session = None
@@ -125,7 +146,7 @@ class ProgressiveMemoryProvider(MemoryProvider):
     # -- tools ---------------------------------------------------------------------------------
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        return [dict(schema) for schema in TOOL_SCHEMAS]
+        return copy.deepcopy(TOOL_SCHEMAS)
 
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs: Any) -> str:
         session = self._session
@@ -136,7 +157,7 @@ class ProgressiveMemoryProvider(MemoryProvider):
     # -- configuration -------------------------------------------------------------------------
 
     def get_config_schema(self) -> list[dict[str, Any]]:
-        return [dict(field_spec) for field_spec in CONFIG_SCHEMA]
+        return copy.deepcopy(CONFIG_SCHEMA)
 
     def save_config(self, values: dict[str, Any], hermes_home: str) -> None:
         save_config(Path(hermes_home), ProviderConfig.from_mapping(values))
