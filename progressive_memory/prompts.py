@@ -60,4 +60,4 @@ def system_block(index_text: str) -> str:
 
 
 def changes_block(changes_text: str) -> str:
-    return f"Memory index changes since this conversation started:\n{changes_text}"
+    return f"Memory index changes made outside this conversation (each is reported once):\n{changes_text}"

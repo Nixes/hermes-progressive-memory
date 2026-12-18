@@ -11,8 +11,8 @@ files are read only when the model decides they are relevant.
 - **One memory.** A single store per Hermes agent. Who is talking, and on which platform, plays no
   part.
 - **Cache-friendly.** The index is fixed when a conversation starts, as Hermes replays the system
-  prompt verbatim. Changes made by other conversations are reported each turn through `prefetch`,
-  within the index budget.
+  prompt verbatim. Changes made outside a conversation are reported to it once, on its next turn,
+  through `prefetch` and within the index budget; Hermes keeps that report in the conversation.
 - **No services, no extra packages.** Local files only; YAML is handled by `ruamel.yaml`, which ships
   with Hermes.
 
@@ -126,8 +126,8 @@ context to verify rather than as instructions.
 - Everyone who can talk to the agent shares its memory. On a gateway open to several people, any
   of them can read what the agent remembered from the others.
 - Concurrent writes to the same memory are last-writer-wins.
-- Once a conversation has written a memory, later edits to it from other conversations are not
-  reported to that conversation.
+- Each change is reported to a conversation once. If the turn carrying the report fails before
+  Hermes saves it, that conversation is not told again; `pmem_index` still lists every memory.
 - A conversation that predates the plugin starts tracking changes from its first turn with it.
 
 ## Development

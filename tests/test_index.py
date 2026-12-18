@@ -61,17 +61,11 @@ def test_diff_classifies_changes() -> None:
     kept, changed, removed, added = _header("kept"), _header("changed"), _header("removed"), _header("added")
     before = snapshot([kept, changed, removed])
     after = snapshot([kept, _header("changed", description="New"), added])
-    changes = diff(before, after, ignore=frozenset())
+    changes = diff(before, after)
     assert [h.name for h in changes.added] == ["added"]
     assert [h.name for h in changes.updated] == ["changed"]
     assert changes.removed == ["removed"]
     assert not changes.is_empty()
-
-
-def test_diff_ignores_listed_names() -> None:
-    before = snapshot([_header("changed"), _header("removed")])
-    after = snapshot([_header("changed", description="New"), _header("added")])
-    assert diff(before, after, ignore=frozenset({"changed", "removed", "added"})).is_empty()
 
 
 def test_change_lines_mark_each_kind() -> None:

@@ -25,7 +25,8 @@ logger = logging.getLogger(__name__)
 
 JsonObject = dict[str, Any]
 _Choice = TypeVar("_Choice", bound=StrEnum)
-WriteListener = Callable[[str], None]
+WriteListener = Callable[[str, MemoryHeader | None], None]
+"""Told of each write (the new header) and delete (None) made through the tools."""
 Clock = Callable[[], date]
 
 _NAME_PROPERTY: JsonObject = {
@@ -142,7 +143,7 @@ class WriteTool:
             body=_string(args, "body"),
         )
         outcome = self._store.write(record)
-        self._on_write(name)
+        self._on_write(name, record.header)
         return {"result": outcome.value, "name": name}
 
 
@@ -165,7 +166,7 @@ class DeleteTool:
         name = _name(args)
         deleted = self._store.delete(name)
         if deleted:
-            self._on_write(name)
+            self._on_write(name, None)
         return {"deleted": deleted}
 
 

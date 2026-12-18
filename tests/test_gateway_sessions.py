@@ -45,6 +45,19 @@ def test_later_turns_report_changes_from_other_conversations(make_provider: Prov
     assert "- from-elsewhere [user] A description  (new)" in report
 
 
+def test_each_change_is_reported_on_one_turn_only(make_provider: ProviderFactory) -> None:
+    # Hermes stores each turn's injected text and replays it, so a repeat would pile up copies.
+    make_provider("chat").system_prompt_block()
+    other = make_provider("other-chat")
+    call(other, "pmem_write", **write_args("from-elsewhere"))
+    assert "from-elsewhere" in make_provider("chat", resumed=True).prefetch("turn 2")
+    assert make_provider("chat", resumed=True).prefetch("turn 3") == ""
+    call(other, "pmem_delete", name="from-elsewhere")
+    report = make_provider("chat", resumed=True).prefetch("turn 4").splitlines()
+    assert report[1:] == ["- from-elsewhere  (deleted)"]
+    assert make_provider("chat", resumed=True).prefetch("turn 5") == ""
+
+
 def test_resumed_session_without_saved_state_reports_nothing_old(make_provider: ProviderFactory) -> None:
     _seed(make_provider, "existing-one")
     resumed = make_provider("from-before-the-plugin", resumed=True)
@@ -80,7 +93,7 @@ def test_resume_keeps_the_resumed_conversations_state(make_provider: ProviderFac
     provider.system_prompt_block()  # the current conversation already lists the new memory
     provider.on_session_switch("old", parent_session_id="current", reset=False, reason="resume")
     assert "added-while-away" in provider.prefetch("turn")
-    assert "added-while-away" in make_provider("old", resumed=True).prefetch("turn")
+    assert make_provider("old", resumed=True).prefetch("turn") == ""  # reported once
     assert make_provider("current", resumed=True).prefetch("turn") == ""
 
 

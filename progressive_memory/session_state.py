@@ -1,10 +1,11 @@
 """Per-conversation state that must outlive a single provider instance.
 
 Hermes builds the system prompt, and with it the memory index, once per conversation, then replays
-the stored prompt verbatim. The gateway builds a fresh agent, and so a fresh provider, for each
-turn, and any surface does so after a restart. The index the conversation was shown, and the
-memories it wrote itself, are therefore persisted per session id, so that ``prefetch`` reports only
-what changed since the index was rendered.
+the stored prompt verbatim. It also stores the text ``prefetch`` injects into a turn and replays it
+on every later turn. What a conversation knows about the index is therefore the index it was shown,
+plus its own writes, plus every change already reported to it, and each change needs reporting
+only once. The gateway builds a fresh agent, and so a fresh provider, for each turn, and any
+surface does so after a restart, so that knowledge is persisted per session id.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from .models import MemoryHeader, MemoryType, validate_description, validate_nam
 
 logger = logging.getLogger(__name__)
 
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2
 DEFAULT_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 DEFAULT_PRUNE_INTERVAL_SECONDS = 24 * 60 * 60
 _PRUNE_MARKER = ".last-prune"
@@ -35,8 +36,9 @@ _PRUNE_MARKER = ".last-prune"
 
 @dataclass(frozen=True, slots=True)
 class SessionSnapshot:
+    """The index as the conversation knows it: shown, written by it, or reported to it."""
+
     baseline: dict[str, MemoryHeader]
-    own_writes: frozenset[str] = frozenset()
 
 
 class SessionStateStore(Protocol):
@@ -140,18 +142,18 @@ def _encode(snapshot: SessionSnapshot) -> dict[str, Any]:
             }
             for name, header in snapshot.baseline.items()
         },
-        "own_writes": sorted(snapshot.own_writes),
     }
 
 
 def _decode(data: object) -> SessionSnapshot | None:
-    """Parse saved state; None for another format version. Raises on malformed content."""
+    """Parse saved state; None for another format version, whose state is then rebuilt from the
+    current index. Raises on malformed content."""
     if not isinstance(data, dict):
         raise TypeError("session state is not an object")
     if data.get("version") != _FORMAT_VERSION:
         return None
-    raw_baseline, raw_writes = data["baseline"], data["own_writes"]
-    if not isinstance(raw_baseline, dict) or not isinstance(raw_writes, list):
+    raw_baseline = data["baseline"]
+    if not isinstance(raw_baseline, dict):
         raise TypeError("session state has the wrong shape")
     baseline: dict[str, MemoryHeader] = {}
     for raw_name, fields in raw_baseline.items():
@@ -164,11 +166,11 @@ def _decode(data: object) -> SessionSnapshot | None:
             type=MemoryType(fields["type"]),
             updated=date.fromisoformat(str(fields["updated"])),
         )
-    return SessionSnapshot(baseline=baseline, own_writes=frozenset(str(name) for name in raw_writes))
+    return SessionSnapshot(baseline=baseline)
 
 
 class SessionTracker:
-    """The index a conversation was shown and the memories it wrote, kept in step with the store."""
+    """What a conversation knows about the index, kept in step with the store."""
 
     def __init__(self, store: SessionStateStore, session_id: str, snapshot: SessionSnapshot) -> None:
         self._store = store
@@ -193,13 +195,15 @@ class SessionTracker:
             self._snapshot = SessionSnapshot(baseline=baseline)
             self._save()
 
-    def record_write(self, name: str) -> None:
+    def record_write(self, name: str, header: MemoryHeader | None) -> None:
+        """The conversation wrote ``name`` (``header``) or deleted it (None): it knows the result."""
         with self._lock:
-            if name in self._snapshot.own_writes:
-                return
-            self._snapshot = SessionSnapshot(
-                baseline=self._snapshot.baseline, own_writes=self._snapshot.own_writes | {name}
-            )
+            baseline = dict(self._snapshot.baseline)
+            if header is None:
+                baseline.pop(name, None)
+            else:
+                baseline[name] = header
+            self._snapshot = SessionSnapshot(baseline=baseline)
             self._save()
 
     def switch(
@@ -231,9 +235,15 @@ class SessionTracker:
             self._snapshot = SessionSnapshot(baseline=baseline)
             self._save()
 
-    def changes(self, current: dict[str, MemoryHeader]) -> IndexChanges:
+    def take_changes(self, current: dict[str, MemoryHeader]) -> IndexChanges:
+        """Changes the conversation does not know about yet. The caller reports them, so from here
+        on the conversation knows ``current``: Hermes keeps the report in the conversation."""
         with self._lock:
-            return diff(self._snapshot.baseline, current, ignore=self._snapshot.own_writes)
+            changes = diff(self._snapshot.baseline, current)
+            if not changes.is_empty():
+                self._snapshot = SessionSnapshot(baseline=dict(current))
+                self._save()
+            return changes
 
     def _save(self) -> None:
         try:

@@ -86,11 +86,21 @@ def test_gateway_identity_does_not_partition_memory(make_provider: ProviderFacto
         assert "- team-fact " in make_provider(**kwargs).system_prompt_block()
 
 
-def test_prefetch_ignores_own_writes(make_provider: ProviderFactory) -> None:
+def test_prefetch_ignores_own_writes_and_deletes(make_provider: ProviderFactory) -> None:
     provider = make_provider()
     provider.system_prompt_block()
     call(provider, "pmem_write", **write_args())
+    call(provider, "pmem_write", **write_args("short-lived"))
+    call(provider, "pmem_delete", name="short-lived")
     assert provider.prefetch("next turn") == ""
+
+
+def test_later_edits_by_others_to_an_own_memory_are_reported(make_provider: ProviderFactory) -> None:
+    provider, other = make_provider(), make_provider("other")
+    provider.system_prompt_block()
+    call(provider, "pmem_write", **write_args())
+    call(other, "pmem_write", **write_args(description="Edited elsewhere"))
+    assert "- a-memory [user] Edited elsewhere  (changed)" in provider.prefetch("turn")
 
 
 def test_prefetch_reports_other_sessions_changes(make_provider: ProviderFactory) -> None:
@@ -105,14 +115,16 @@ def test_prefetch_reports_other_sessions_changes(make_provider: ProviderFactory)
     call(other, "pmem_delete", name="will-go")
 
     lines = provider.prefetch("turn").splitlines()
-    assert lines[0] == "Memory index changes since this conversation started:"
+    assert lines[0] == "Memory index changes made outside this conversation (each is reported once):"
     assert sorted(lines[1:]) == [
         "- brand-new [user] A description  (new)",
         "- will-change [user] Revised  (changed)",
         "- will-go  (deleted)",
     ]
-    # Cumulative: recall text is per turn, so the same changes are reported again.
-    assert provider.prefetch("next turn").splitlines() == lines
+    # Hermes keeps the report in the conversation, so it is not repeated.
+    assert provider.prefetch("next turn") == ""
+    call(other, "pmem_write", **write_args("brand-new", description="Revised again"))
+    assert provider.prefetch("turn after").splitlines()[1:] == ["- brand-new [user] Revised again  (changed)"]
 
 
 def test_new_system_prompt_rebaselines(make_provider: ProviderFactory) -> None:

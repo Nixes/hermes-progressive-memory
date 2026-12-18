@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from progressive_memory.config import ProviderConfig
-from progressive_memory.models import MemoryHeader, MemoryRecord
+from progressive_memory.models import MemoryHeader, MemoryRecord, MemoryType
 from progressive_memory.policy import AgentContextWritePolicy
 from progressive_memory.store import FileMemoryStore, MemoryStore, WriteOutcome
 from progressive_memory.tools import (
@@ -24,9 +24,11 @@ from tests.support import TODAY, record, write_args
 class Recorder:
     def __init__(self) -> None:
         self.names: list[str] = []
+        self.headers: list[MemoryHeader | None] = []
 
-    def __call__(self, name: str) -> None:
+    def __call__(self, name: str, header: MemoryHeader | None) -> None:
         self.names.append(name)
+        self.headers.append(header)
 
 
 class FailingStore:
@@ -147,11 +149,15 @@ def test_writes_refused_by_policy_change_nothing(store: FileMemoryStore, recorde
 
 def test_delete(dispatcher: ToolDispatcher, recorder: Recorder) -> None:
     _run(dispatcher, "pmem_write", write_args())
+    written = recorder.headers[-1]
+    assert written == MemoryHeader("a-memory", "A description", MemoryType.USER, TODAY)
     recorder.names.clear()
+    recorder.headers.clear()
     assert _run(dispatcher, "pmem_delete", {"name": "a-memory"}) == {"deleted": True}
     assert _run(dispatcher, "pmem_delete", {"name": "a-memory"}) == {"deleted": False}
     assert "kebab-case" in _run(dispatcher, "pmem_delete", {"name": "../x"})["error"]
     assert recorder.names == ["a-memory"]
+    assert recorder.headers == [None]
 
 
 def test_index(dispatcher: ToolDispatcher) -> None:

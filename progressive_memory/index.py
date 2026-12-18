@@ -68,13 +68,9 @@ class IndexRenderer:
         return "\n".join(shown)
 
 
-def diff(before: IndexSnapshot, after: IndexSnapshot, ignore: frozenset[str]) -> IndexChanges:
+def diff(before: IndexSnapshot, after: IndexSnapshot) -> IndexChanges:
     return IndexChanges(
-        added=[header for name, header in after.items() if name not in before and name not in ignore],
-        updated=[
-            header
-            for name, header in after.items()
-            if name in before and before[name] != header and name not in ignore
-        ],
-        removed=[name for name in before if name not in after and name not in ignore],
+        added=[header for name, header in after.items() if name not in before],
+        updated=[header for name, header in after.items() if name in before and before[name] != header],
+        removed=[name for name in before if name not in after],
     )

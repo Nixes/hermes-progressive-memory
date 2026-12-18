@@ -103,16 +103,16 @@ class ProgressiveMemoryProvider(MemoryProvider):
         return system_block(session.renderer.render(headers))
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        """Report memories that other sessions added, changed or deleted since the index was shown.
+        """Report memories added, changed or deleted outside this conversation that it has not
+        been told about yet, within the index budget.
 
-        Recall text is injected per turn rather than stored in the transcript, so the cumulative
-        set of changes is returned on every turn, within the index budget. Cheap: one stat per file
-        unless something changed.
+        Hermes keeps the injected text in the conversation and replays it on later turns, so each
+        change is reported once. Cheap: one stat per file unless something changed.
         """
         session = self._session
         if session is None:
             return ""
-        changes = session.tracker.changes(snapshot(session.store.list_headers()))
+        changes = session.tracker.take_changes(snapshot(session.store.list_headers()))
         return "" if changes.is_empty() else changes_block(session.renderer.render_changes(changes))
 
     def on_session_switch(

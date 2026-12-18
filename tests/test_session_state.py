@@ -42,7 +42,7 @@ def test_load_missing_returns_none(tmp_path: Path) -> None:
 
 def test_save_then_load_round_trips(tmp_path: Path) -> None:
     store = FileSessionStateStore(tmp_path / "state")
-    snapshot = SessionSnapshot(baseline=_headers("a", "b"), own_writes=frozenset({"c"}))
+    snapshot = SessionSnapshot(baseline=_headers("a", "b"))
     store.save("agent:main:telegram:dm:42", snapshot)
     assert store.load("agent:main:telegram:dm:42") == snapshot
     assert store.load("another-session") is None
@@ -60,13 +60,12 @@ def test_session_ids_map_to_safe_file_names(tmp_path: Path) -> None:
     [
         "{not json",
         "[]",
-        '{"version": 1}',
-        '{"version": 1, "baseline": [], "own_writes": []}',
-        '{"version": 1, "baseline": {"a": "x"}, "own_writes": []}',
-        '{"version": 1, "baseline": {"Bad Name": {"description": "d", "type": "user", '
-        '"updated": "2026-01-01"}}, "own_writes": []}',
-        '{"version": 1, "baseline": {"a": {"description": "d", "type": "nope", '
-        '"updated": "2026-01-01"}}, "own_writes": []}',
+        '{"version": 2}',
+        '{"version": 2, "baseline": []}',
+        '{"version": 2, "baseline": {"a": "x"}}',
+        '{"version": 2, "baseline": {"Bad Name": {"description": "d", "type": "user", '
+        '"updated": "2026-01-01"}}}',
+        '{"version": 2, "baseline": {"a": {"description": "d", "type": "nope", "updated": "2026-01-01"}}}',
     ],
 )
 def test_unreadable_state_is_ignored(tmp_path: Path, content: str, caplog: pytest.LogCaptureFixture) -> None:
@@ -79,11 +78,12 @@ def test_unreadable_state_is_ignored(tmp_path: Path, content: str, caplog: pytes
     assert "Ignoring unreadable session state" in caplog.text
 
 
-def test_other_format_versions_are_ignored(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [1, 99])
+def test_other_format_versions_are_ignored(tmp_path: Path, version: int) -> None:
     store = FileSessionStateStore(tmp_path)
     store.save("s", SessionSnapshot(baseline={}))
     (path,) = tmp_path.glob("*.json")
-    path.write_text(json.dumps({"version": 99}), encoding="utf-8")
+    path.write_text(json.dumps({"version": version, "baseline": {}, "own_writes": []}), encoding="utf-8")
     assert store.load("s") is None
 
 
@@ -172,33 +172,46 @@ def test_pruning_failures_do_not_fail_the_save(tmp_path: Path, monkeypatch: pyte
 
 def test_tracker_resume_uses_saved_state() -> None:
     store = RecordingStore()
-    store.loaded = SessionSnapshot(baseline=_headers("a"), own_writes=frozenset({"b"}))
+    store.loaded = SessionSnapshot(baseline=_headers("a", "b"))
     tracker = SessionTracker.resume(store, "s", current=lambda: pytest.fail("not needed"))
     assert store.saved == []
-    assert tracker.changes(_headers("a", "b")).is_empty()
+    assert tracker.take_changes(_headers("a", "b")).is_empty()
 
 
 def test_tracker_resume_without_state_takes_the_current_index() -> None:
     store = RecordingStore()
     tracker = SessionTracker.resume(store, "s", current=lambda: _headers("a"))
     assert store.saved == [("s", SessionSnapshot(baseline=_headers("a")))]
-    assert tracker.changes(_headers("a")).is_empty()
+    assert tracker.take_changes(_headers("a")).is_empty()
 
 
-def test_tracker_records_each_write_once() -> None:
+def test_tracker_own_writes_and_deletes_become_known() -> None:
     store = RecordingStore()
-    tracker = SessionTracker(store, "s", SessionSnapshot(baseline={}))
-    tracker.record_write("a")
-    tracker.record_write("a")
-    assert len(store.saved) == 1
-    assert tracker.changes(_headers("a")).is_empty()
+    tracker = SessionTracker(store, "s", SessionSnapshot(baseline=_headers("gone")))
+    written = record("a", description="Mine").header
+    tracker.record_write("a", written)
+    tracker.record_write("gone", None)
+    assert store.saved[-1] == ("s", SessionSnapshot(baseline={"a": written}))
+    assert tracker.take_changes({"a": written}).is_empty()
+    edited = record("a", description="Edited elsewhere").header
+    assert tracker.take_changes({"a": edited}).updated == [edited]
 
 
-def test_tracker_rebaseline_clears_own_writes() -> None:
+def test_tracker_reports_each_change_once() -> None:
     store = RecordingStore()
-    tracker = SessionTracker(store, "s", SessionSnapshot(baseline={}, own_writes=frozenset({"a"})))
+    tracker = SessionTracker(store, "s", SessionSnapshot(baseline=_headers("a")))
+    assert [h.name for h in tracker.take_changes(_headers("a", "b")).added] == ["b"]
+    assert store.saved == [("s", SessionSnapshot(baseline=_headers("a", "b")))]
+    assert tracker.take_changes(_headers("a", "b")).is_empty()
+    assert len(store.saved) == 1  # nothing new, nothing saved
+    assert tracker.take_changes(_headers("b")).removed == ["a"]
+
+
+def test_tracker_rebaseline_replaces_what_is_known() -> None:
+    store = RecordingStore()
+    tracker = SessionTracker(store, "s", SessionSnapshot(baseline=_headers("a")))
     tracker.rebaseline(_headers("b"))
-    assert [h.name for h in tracker.changes(_headers("a", "b")).added] == ["a"]
+    assert [h.name for h in tracker.take_changes(_headers("a", "b")).added] == ["a"]
 
 
 def test_tracker_switch_carries_state_to_a_new_id() -> None:
@@ -222,7 +235,7 @@ def test_tracker_switch_adopts_saved_state_without_overwriting_it(carry: bool) -
     tracker = SessionTracker(store, "current", SessionSnapshot(baseline=_headers("a", "b")))
     tracker.switch("resumed", carry=carry, current=lambda: pytest.fail("not needed"))
     assert store.saved == []
-    assert [h.name for h in tracker.changes(_headers("a", "b")).added] == ["b"]
+    assert [h.name for h in tracker.take_changes(_headers("a", "b")).added] == ["b"]
 
 
 def test_tracker_switch_to_the_same_id_changes_nothing() -> None:
@@ -231,12 +244,12 @@ def test_tracker_switch_to_the_same_id_changes_nothing() -> None:
     tracker = SessionTracker(store, "s", SessionSnapshot(baseline=_headers("a")))
     tracker.switch("s", carry=True, current=lambda: pytest.fail("not needed"))
     assert store.saved == []
-    assert tracker.changes(_headers("a")).is_empty()
+    assert tracker.take_changes(_headers("a")).is_empty()
 
 
 def test_tracker_restart_saves_the_new_baseline_once() -> None:
     store = RecordingStore()
-    tracker = SessionTracker(store, "old", SessionSnapshot(baseline={}, own_writes=frozenset({"a"})))
+    tracker = SessionTracker(store, "old", SessionSnapshot(baseline={}))
     tracker.restart("new", _headers("a"))
     assert store.saved == [("new", SessionSnapshot(baseline=_headers("a")))]
 
@@ -244,6 +257,6 @@ def test_tracker_restart_saves_the_new_baseline_once() -> None:
 def test_tracker_survives_save_failures(caplog: pytest.LogCaptureFixture) -> None:
     tracker = SessionTracker(RecordingStore(fail=True), "s", SessionSnapshot(baseline={}))
     with caplog.at_level(logging.WARNING):
-        tracker.record_write("a")
+        tracker.record_write("a", record("a").header)
     assert "Could not save memory session state" in caplog.text
-    assert tracker.changes(_headers("a")).is_empty()
+    assert tracker.take_changes(_headers("a")).is_empty()
