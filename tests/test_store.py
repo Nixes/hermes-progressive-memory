@@ -96,6 +96,25 @@ def test_listing_ignores_other_entries(store: FileMemoryStore, memory_dir: Path)
     assert [h.name for h in store.list_headers()] == ["a-memory"]
 
 
+def test_file_name_is_authoritative(
+    store: FileMemoryStore, memory_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store.write(record("original"))
+    (memory_dir / "original.md").rename(memory_dir / "copied.md")
+    with caplog.at_level(logging.WARNING):
+        assert [h.name for h in store.list_headers()] == ["copied"]
+        stored = store.read("copied")
+    assert stored is not None
+    assert stored.header.name == "copied"
+    assert "declares name 'original'" in caplog.text
+
+
+def test_files_with_invalid_names_are_skipped(store: FileMemoryStore, memory_dir: Path) -> None:
+    store.write(record("valid"))
+    (memory_dir / "valid.md").rename(memory_dir / "Not Valid.md")
+    assert store.list_headers() == []
+
+
 def test_invalid_names_never_reach_the_filesystem(store: FileMemoryStore) -> None:
     with pytest.raises(InvalidMemoryError):
         store.read("../escape")

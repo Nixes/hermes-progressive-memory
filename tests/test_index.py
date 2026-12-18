@@ -74,11 +74,22 @@ def test_diff_ignores_listed_names() -> None:
     assert diff(before, after, ignore=frozenset({"changed", "removed", "added"})).is_empty()
 
 
-def test_changes_render_marks_each_kind() -> None:
+def test_change_lines_mark_each_kind() -> None:
     changes = IndexChanges(added=[_header("a")], updated=[_header("b")], removed=["c"])
-    assert changes.render().splitlines() == [
+    assert changes.lines() == [
         "- a [user] D  (new)",
         "- b [user] D  (changed)",
         "- c  (deleted)",
     ]
     assert IndexChanges([], [], []).is_empty()
+
+
+def test_render_changes_uses_the_budget() -> None:
+    changes = IndexChanges(added=[_header(f"memory-{n}") for n in range(10)], updated=[], removed=[])
+    line_length = len("- memory-0 [user] D  (new)") + 1
+    lines = IndexRenderer(line_length * 2, HINT).render_changes(changes).splitlines()
+    assert lines == [
+        "- memory-0 [user] D  (new)",
+        "- memory-1 [user] D  (new)",
+        f"... 8 more changes not shown. {HINT}",
+    ]

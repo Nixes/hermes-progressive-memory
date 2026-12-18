@@ -1,15 +1,16 @@
 """File-backed memory storage: one markdown file per memory, all in one directory.
 
 The index is derived from the files' frontmatter rather than kept in a separate index file, so the
-index cannot drift from the files and concurrent sessions cannot corrupt it. Writes are atomic
-(temporary file plus ``os.replace``); concurrent writers to the same memory are last-writer-wins.
+index cannot drift from the files and concurrent sessions cannot corrupt it. A memory's name is its
+file name; the ``name`` in the frontmatter is informational and a mismatch is corrected on read.
+Writes are atomic; concurrent writers to the same memory are last-writer-wins.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
-import tempfile
 import threading
 from dataclasses import dataclass
 from enum import StrEnum
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .codec import MemoryCodec
+from .fileio import atomic_write_text
 from .models import InvalidMemoryError, MemoryHeader, MemoryRecord, validate_name
 
 logger = logging.getLogger(__name__)
@@ -67,16 +69,17 @@ class FileMemoryStore:
         return list(headers)
 
     def read(self, name: str) -> MemoryRecord | None:
+        path = self._path(name)
         try:
-            text = self._path(name).read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        return self._codec.decode(text)
+        return self._decode(path, name, text)
 
     def write(self, record: MemoryRecord) -> WriteOutcome:
         path = self._path(record.header.name)
         outcome = WriteOutcome.UPDATED if path.exists() else WriteOutcome.CREATED
-        self._atomic_write(path, self._codec.encode(record))
+        atomic_write_text(path, self._codec.encode(record))
         return outcome
 
     def delete(self, name: str) -> bool:
@@ -90,11 +93,21 @@ class FileMemoryStore:
         # validate_name restricts names to [a-z0-9-], which rules out path traversal.
         return self._root / f"{validate_name(name)}{_SUFFIX}"
 
+    def _decode(self, path: Path, name: str, text: str) -> MemoryRecord:
+        record = self._codec.decode(text)
+        if record.header.name == name:
+            return record
+        logger.warning(
+            "Memory file %s declares name %r; using the file name %r", path, record.header.name, name
+        )
+        return dataclasses.replace(record, header=dataclasses.replace(record.header, name=name))
+
     def _read_all(self) -> list[MemoryRecord]:
         records: list[MemoryRecord] = []
         for path in sorted(self._root.glob(f"*{_SUFFIX}")):
             try:
-                records.append(self._codec.decode(path.read_text(encoding="utf-8")))
+                name = validate_name(path.stem)
+                records.append(self._decode(path, name, path.read_text(encoding="utf-8")))
             except (OSError, InvalidMemoryError) as error:
                 logger.warning("Skipping unreadable memory file %s: %s", path, error)
         return records
@@ -108,17 +121,3 @@ class FileMemoryStore:
                     stat = entry.stat()
                     entries.append((entry.name, stat.st_mtime_ns, stat.st_size))
         return tuple(sorted(entries))
-
-    @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
-        # The temporary suffix must not be _SUFFIX, or a concurrent listing would read a partial file.
-        file_descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".partial")
-        try:
-            with os.fdopen(file_descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(content)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise

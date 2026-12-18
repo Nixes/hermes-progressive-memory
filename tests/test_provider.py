@@ -46,7 +46,7 @@ def test_initialize_requires_hermes_home() -> None:
 
 def test_memories_are_stored_in_one_directory(make_provider: ProviderFactory, hermes_home: Path) -> None:
     call(make_provider(), "pmem_write", **write_args("prefers-terse"))
-    assert sorted(p.name for p in (hermes_home / DATA_DIR_NAME).iterdir()) == ["prefers-terse.md"]
+    assert sorted(p.name for p in (hermes_home / DATA_DIR_NAME).glob("*.md")) == ["prefers-terse.md"]
 
 
 def test_system_prompt_block_contains_guidance_and_index(make_provider: ProviderFactory) -> None:

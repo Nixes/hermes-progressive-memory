@@ -10,8 +10,9 @@ files are read only when the model decides they are relevant.
   deletions and concurrent sessions never leave it stale or corrupt.
 - **One memory.** A single store per Hermes agent. Who is talking, and on which platform, plays no
   part.
-- **Cache-friendly.** The index is fixed at session start, as Hermes replays the system prompt
-  verbatim. Changes made by other sessions are reported each turn through `prefetch`.
+- **Cache-friendly.** The index is fixed when a conversation starts, as Hermes replays the system
+  prompt verbatim. Changes made by other conversations are reported each turn through `prefetch`,
+  within the index budget.
 - **No services, no extra packages.** Local files only; YAML is handled by `ruamel.yaml`, which ships
   with Hermes.
 
@@ -30,7 +31,15 @@ memory:
 ```
 
 Only one external memory provider can be active at a time. Hermes' built-in `MEMORY.md` /
-`USER.md` memory keeps running alongside it.
+`USER.md` memory and its `memory` tool keep running alongside it unless you turn them off, which
+leaves the model two places to save facts. To use this plugin as the only memory:
+
+```yaml
+memory:
+  provider: progressive-memory
+  memory_enabled: false
+  user_profile_enabled: false
+```
 
 ## How it works
 
@@ -40,8 +49,12 @@ after the memory:
 ```
 progressive-memory/
 ├── deploy-process.md
-└── prefers-terse-replies.md
+├── prefers-terse-replies.md
+└── .sessions/        # per-conversation bookkeeping, pruned after 30 days
 ```
+
+A memory's name is its file name; the `name` in the frontmatter is informational, and a file whose
+frontmatter disagrees (for example after a copy) is read under its file name.
 
 Each Hermes agent (profile) has its own `HERMES_HOME`, so each agent has its own memory. Gateway
 user identity does not partition it: every session of the agent, on every platform, reads and
@@ -110,6 +123,9 @@ context to verify rather than as instructions.
 - Everyone who can talk to the agent shares its memory. On a gateway open to several people, any
   of them can read what the agent remembered from the others.
 - Concurrent writes to the same memory are last-writer-wins.
+- Once a conversation has written a memory, later edits to it from other conversations are not
+  reported to that conversation.
+- A conversation that predates the plugin starts tracking changes from its first turn with it.
 
 ## Development
 

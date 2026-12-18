@@ -8,7 +8,7 @@ GUIDANCE = """\
 You have a persistent, file-based memory that carries across conversations. Each memory is one
 file holding one fact. The index below lists every memory as `name [type] description` and is the
 only part loaded into context; read a memory with `pmem_read` when its description suggests it is
-relevant to the task at hand.
+relevant to the task at hand. Keep persistent memories in this store, through these tools.
 
 ### Types
 

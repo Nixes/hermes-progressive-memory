@@ -3,7 +3,6 @@ state; storage, rendering, policy and tools live in their own modules."""
 
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -13,37 +12,16 @@ from agent.memory_provider import MemoryProvider
 
 from .codec import YamlFrontmatterCodec
 from .config import CONFIG_SCHEMA, ProviderConfig, load_config, save_config
-from .index import IndexChanges, IndexRenderer, diff, snapshot
-from .models import MemoryHeader
+from .index import IndexRenderer, snapshot
 from .policy import PRIMARY_CONTEXT, AgentContextWritePolicy
 from .prompts import OVERFLOW_HINT, changes_block, system_block
+from .session_state import FileSessionStateStore, SessionTracker
 from .store import FileMemoryStore, MemoryStore
 from .tools import TOOL_SCHEMAS, DeleteTool, IndexTool, ReadTool, ToolDispatcher, WriteTool
 
 PROVIDER_NAME = "progressive-memory"
 DATA_DIR_NAME = "progressive-memory"
-
-
-class _SessionState:
-    """The index baseline and this session's own writes, shared by tool calls and prefetch."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._baseline: dict[str, MemoryHeader] = {}
-        self._own_writes: set[str] = set()
-
-    def record_write(self, name: str) -> None:
-        with self._lock:
-            self._own_writes.add(name)
-
-    def reset(self, baseline: dict[str, MemoryHeader]) -> None:
-        with self._lock:
-            self._baseline = baseline
-            self._own_writes.clear()
-
-    def changes(self, current: dict[str, MemoryHeader]) -> IndexChanges:
-        with self._lock:
-            return diff(self._baseline, current, ignore=frozenset(self._own_writes))
+SESSION_STATE_DIR_NAME = ".sessions"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +31,7 @@ class _Session:
     store: MemoryStore
     renderer: IndexRenderer
     dispatcher: ToolDispatcher
-    state: _SessionState
+    tracker: SessionTracker
 
 
 class ProgressiveMemoryProvider(MemoryProvider):
@@ -77,44 +55,51 @@ class ProgressiveMemoryProvider(MemoryProvider):
         hermes_home = Path(kwargs["hermes_home"])
         config = load_config(hermes_home)
         agent_context = str(kwargs.get("agent_context") or PRIMARY_CONTEXT)
-        store = FileMemoryStore(hermes_home / DATA_DIR_NAME, YamlFrontmatterCodec())
+        data_dir = hermes_home / DATA_DIR_NAME
+        store = FileMemoryStore(data_dir, YamlFrontmatterCodec())
         policy = AgentContextWritePolicy(agent_context=agent_context, config=config)
-        state = _SessionState()
+        tracker = SessionTracker.resume(
+            FileSessionStateStore(data_dir / SESSION_STATE_DIR_NAME),
+            session_id,
+            current=lambda: snapshot(store.list_headers()),
+        )
         self._session = _Session(
             store=store,
             renderer=IndexRenderer(config.index_max_chars, OVERFLOW_HINT),
             dispatcher=ToolDispatcher(
                 [
                     ReadTool(store),
-                    WriteTool(store, policy, on_write=state.record_write, clock=date.today),
-                    DeleteTool(store, policy, on_write=state.record_write),
+                    WriteTool(store, policy, on_write=tracker.record_write, clock=date.today),
+                    DeleteTool(store, policy, on_write=tracker.record_write),
                     IndexTool(store),
                 ]
             ),
-            state=state,
+            tracker=tracker,
         )
 
     def system_prompt_block(self) -> str:
-        """Hermes builds the system prompt once per session and replays it verbatim, so this is
-        the index as of session start. Later changes reach the model through ``prefetch``."""
+        """Hermes builds the system prompt once per conversation and replays it verbatim, so this
+        is the index as of the conversation's start. Later changes reach the model through
+        ``prefetch``; the tracker persists what was shown here across provider instances."""
         session = self._session
         if session is None:
             return ""
         headers = session.store.list_headers()
-        session.state.reset(snapshot(headers))
+        session.tracker.rebaseline(snapshot(headers))
         return system_block(session.renderer.render(headers))
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
-        """Report memories that other sessions added, changed or deleted since session start.
+        """Report memories that other sessions added, changed or deleted since the index was shown.
 
         Recall text is injected per turn rather than stored in the transcript, so the cumulative
-        set of changes is returned on every turn. Cheap: one stat per file unless something changed.
+        set of changes is returned on every turn, within the index budget. Cheap: one stat per file
+        unless something changed.
         """
         session = self._session
         if session is None:
             return ""
-        changes = session.state.changes(snapshot(session.store.list_headers()))
-        return "" if changes.is_empty() else changes_block(changes.render())
+        changes = session.tracker.changes(snapshot(session.store.list_headers()))
+        return "" if changes.is_empty() else changes_block(session.renderer.render_changes(changes))
 
     def on_session_switch(
         self,
@@ -125,9 +110,14 @@ class ProgressiveMemoryProvider(MemoryProvider):
         rewound: bool = False,
         **kwargs: Any,
     ) -> None:
-        # A reset starts a new conversation whose system prompt is rebuilt, which re-baselines
-        # through system_prompt_block(); nothing else to do here.
-        return None
+        session = self._session
+        if session is None:
+            return
+        # Compression and branching continue the conversation under a new id: carry its state.
+        session.tracker.switch(new_session_id)
+        if reset:
+            # A new conversation starts from the index as it is now.
+            session.tracker.rebaseline(snapshot(session.store.list_headers()))
 
     def shutdown(self) -> None:
         self._session = None

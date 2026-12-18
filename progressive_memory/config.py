@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+from .fileio import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -59,16 +59,7 @@ def load_config(hermes_home: Path) -> ProviderConfig:
 
 
 def save_config(hermes_home: Path, config: ProviderConfig) -> None:
-    path = config_path(hermes_home)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    file_descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".json")
-    try:
-        with os.fdopen(file_descriptor, "w", encoding="utf-8") as handle:
-            json.dump(asdict(config), handle, indent=2)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+    atomic_write_text(config_path(hermes_home), json.dumps(asdict(config), indent=2))
 
 
 _DEFAULTS = ProviderConfig()
