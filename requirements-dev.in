@@ -1,8 +1,8 @@
 # Development tools. Compile the pinned lock with:
 #   uv pip compile requirements-dev.in --universal --python-version 3.11 -o requirements-dev.txt
 #
-# Kept out of pyproject.toml on purpose: Hermes treats any dependency declaration there
-# (dependencies, extras or dependency groups) as something to prepare at install time.
+# The repository has no pyproject.toml on purpose: Hermes v0.21.x treats any plugin
+# pyproject.toml as a dependency declaration and asks for consent at install time.
 ruff
 mypy
 pytest

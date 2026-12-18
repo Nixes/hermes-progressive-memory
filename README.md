@@ -18,6 +18,9 @@ files are read only when the model decides they are relevant.
 
 ## Install
 
+Requires Hermes v0.21.6 or later; `plugin.yaml` declares this with `requires_hermes`, and older
+releases refuse to load the plugin.
+
 ```bash
 hermes plugins install Nixes/hermes-progressive-memory
 hermes plugins enable progressive-memory
@@ -148,9 +151,11 @@ Hermes is not installable from PyPI, so tests and type-checking run against a st
 Keep it in step with Hermes' `agent/memory_provider.py` when the interface changes.
 
 The repository root is the plugin directory Hermes installs: `plugin.yaml` and the `__init__.py`
-entry point sit at the root, and the implementation is in `progressive_memory/`. Development tools
-are pinned in `requirements-dev.txt` rather than `pyproject.toml`, because Hermes treats any
-dependency declaration in `pyproject.toml` as something to prepare at install time.
+entry point sit at the root, and the implementation is in `progressive_memory/`. There is
+deliberately no `pyproject.toml`: Hermes v0.21.x treats any plugin `pyproject.toml` as a Python
+dependency declaration and asks for consent at install time. Development tools are pinned in
+`requirements-dev.txt`, and their settings live in `ruff.toml`, `mypy.ini`, `pytest.ini` and
+`.coveragerc`.
 
 ## License
 

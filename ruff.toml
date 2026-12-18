@@ -1,0 +1,32 @@
+# Tool settings live in their own files, not pyproject.toml: Hermes v0.21.x treats any plugin
+# pyproject.toml as a Python dependency declaration and asks for consent at install time.
+line-length = 110
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "B",        # bugbear
+    "UP",       # pyupgrade
+    "SIM",      # simplify
+    "RUF",      # ruff-specific
+    "ANN",      # annotations
+    "PT",       # pytest style
+    "C4",       # comprehensions
+    "PL",       # pylint subset
+]
+ignore = [
+    "PLR2004",  # magic values are clearer than named constants in tests and limits
+    "PLR0913",  # Hermes hook signatures dictate argument counts
+]
+
+[lint.per-file-ignores]
+"tests/**" = ["ANN", "PLC0415"]
+"progressive_memory/provider.py" = ["ANN401"]  # Hermes hooks receive untyped **kwargs
+
+[lint.isort]
+known-first-party = ["progressive_memory"]
+known-third-party = ["agent"]

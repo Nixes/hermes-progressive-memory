@@ -1,0 +1,11 @@
+[run]
+branch = True
+source = progressive_memory
+
+[report]
+fail_under = 95
+show_missing = True
+skip_covered = True
+exclude_also =
+    if TYPE_CHECKING:
+    \.\.\.$

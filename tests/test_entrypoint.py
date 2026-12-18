@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
-import tomllib
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -52,22 +52,35 @@ def test_register_returns_a_new_provider_each_load() -> None:
     assert type(first).__name__ == "ProgressiveMemoryProvider"
 
 
-def test_root_init_passes_hermes_discovery_heuristic() -> None:
-    # Hermes scans the first 8 KB of __init__.py for one of these strings before importing.
-    head = (ROOT / "__init__.py").read_text(encoding="utf-8")[:8192]
-    assert "register_memory_provider" in head or "MemoryProvider" in head
+def test_root_init_passes_hermes_discovery() -> None:
+    # v0.21.x scans the first 8 KB of __init__.py for this text; later releases also accept a
+    # parsed ``register_memory_provider(...)`` call. A real call satisfies both.
+    source = (ROOT / "__init__.py").read_text(encoding="utf-8")
+    assert "register_memory_provider" in source[:8192]
+    calls = [
+        node.func.attr
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    ]
+    assert "register_memory_provider" in calls
+
+
+def test_root_holds_no_other_python_modules() -> None:
+    # Hermes executes every top-level *.py file of a plugin directory as a submodule.
+    assert sorted(path.name for path in ROOT.glob("*.py")) == ["__init__.py"]
 
 
 def test_manifest_matches_the_provider() -> None:
     manifest = YAML(typ="safe", pure=True).load((ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     assert manifest["name"] == PROVIDER_NAME
     assert manifest["provides_tools"] == [schema["name"] for schema in TOOL_SCHEMAS]
+    assert manifest["requires_hermes"] == ">=0.21.6"
 
 
-def test_pyproject_declares_nothing_for_hermes_to_install() -> None:
-    # Any of these makes Hermes ask for dependency consent at install time.
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["dependencies"] == []
-    assert "optional-dependencies" not in pyproject["project"]
-    assert "build-system" not in pyproject
-    assert "dependency-groups" not in pyproject
+def test_nothing_asks_hermes_to_install_dependencies() -> None:
+    # Hermes v0.21.x treats any pyproject.toml, and these manifest keys, as a dependency
+    # declaration and asks for consent at install time.
+    assert not (ROOT / "pyproject.toml").exists()
+    assert not (ROOT / "package.json").exists()
+    manifest = YAML(typ="safe", pure=True).load((ROOT / "plugin.yaml").read_text(encoding="utf-8"))
+    assert not {"pip_dependencies", "python_dependencies"} & set(manifest)

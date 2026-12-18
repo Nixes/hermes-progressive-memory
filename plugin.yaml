@@ -1,6 +1,9 @@
 name: progressive-memory
 version: 0.1.0
 description: "File-based memory: an always-loaded index plus topic files read on demand."
+requires_hermes: ">=0.21.6"
+license: MIT
+homepage: https://github.com/Nixes/hermes-progressive-memory
 provides_tools:
   - pmem_read
   - pmem_write
