@@ -1,0 +1,8 @@
+name: progressive-memory
+version: 0.1.0
+description: "File-based memory: an always-loaded index plus topic files read on demand."
+provides_tools:
+  - pmem_read
+  - pmem_write
+  - pmem_delete
+  - pmem_index

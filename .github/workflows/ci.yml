@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+      - name: Install development tools
+        run: uv pip install -r requirements-dev.txt
+      - name: Lint
+        run: uv run --no-project ruff check .
+      - name: Format
+        run: uv run --no-project ruff format --check .
+      - name: Type-check
+        run: uv run --no-project mypy
+      - name: Test with coverage
+        run: uv run --no-project pytest --cov --cov-report=term-missing
