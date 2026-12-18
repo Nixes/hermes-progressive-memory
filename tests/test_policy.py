@@ -3,28 +3,24 @@ from __future__ import annotations
 import pytest
 
 from progressive_memory.config import ProviderConfig
-from progressive_memory.models import MemoryScope
 from progressive_memory.policy import AgentContextWritePolicy
 
 DEFAULT = ProviderConfig()
+CRON_WRITES = ProviderConfig(cron_writes=True)
 
 
 @pytest.mark.parametrize(
-    ("context", "config", "scope", "refused"),
+    ("context", "config", "refused"),
     [
-        ("primary", DEFAULT, MemoryScope.USER, None),
-        ("primary", DEFAULT, MemoryScope.SHARED, None),
-        ("primary", ProviderConfig(shared_writable=False), MemoryScope.USER, None),
-        ("primary", ProviderConfig(shared_writable=False), MemoryScope.SHARED, "shared memory is read-only"),
-        ("cron", DEFAULT, MemoryScope.USER, "read-only in scheduled runs"),
-        ("cron", ProviderConfig(cron_writes=True), MemoryScope.USER, None),
-        ("cron", ProviderConfig(cron_writes=True, shared_writable=False), MemoryScope.SHARED, "shared"),
-        ("subagent", ProviderConfig(cron_writes=True), MemoryScope.USER, "read-only in subagent runs"),
-        ("flush", DEFAULT, MemoryScope.USER, "read-only in flush runs"),
+        ("primary", DEFAULT, None),
+        ("cron", DEFAULT, "read-only in scheduled runs"),
+        ("cron", CRON_WRITES, None),
+        ("subagent", CRON_WRITES, "read-only in subagent runs"),
+        ("flush", DEFAULT, "read-only in flush runs"),
     ],
 )
-def test_refusal(context: str, config: ProviderConfig, scope: MemoryScope, refused: str | None) -> None:
-    reason = AgentContextWritePolicy(agent_context=context, config=config).refusal(scope)
+def test_refusal(context: str, config: ProviderConfig, refused: str | None) -> None:
+    reason = AgentContextWritePolicy(agent_context=context, config=config).refusal()
     if refused is None:
         assert reason is None
     else:

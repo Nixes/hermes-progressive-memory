@@ -13,9 +13,7 @@ from .index import IndexRenderer
 from .models import (
     InvalidMemoryError,
     MemoryHeader,
-    MemoryKey,
     MemoryRecord,
-    MemoryScope,
     MemoryType,
     validate_description,
     validate_name,
@@ -27,17 +25,17 @@ logger = logging.getLogger(__name__)
 
 JsonObject = dict[str, Any]
 _Choice = TypeVar("_Choice", bound=StrEnum)
-WriteListener = Callable[[MemoryKey], None]
+WriteListener = Callable[[str], None]
 Clock = Callable[[], date]
 
-_SCOPE_PROPERTY: JsonObject = {
-    "type": "string",
-    "enum": [scope.value for scope in MemoryScope],
-    "description": "'user' for facts about the current person, 'shared' for facts every user benefits from.",
-}
 _NAME_PROPERTY: JsonObject = {
     "type": "string",
-    "description": "Kebab-case slug, unique within the scope, e.g. 'prefers-terse-replies'.",
+    "description": "Kebab-case slug, unique across all memories, e.g. 'prefers-terse-replies'.",
+}
+_NAME_ONLY: JsonObject = {
+    "type": "object",
+    "properties": {"name": _NAME_PROPERTY},
+    "required": ["name"],
 }
 
 
@@ -66,34 +64,28 @@ def _choice(args: Mapping[str, Any], key: str, choices: type[_Choice]) -> _Choic
         raise ToolArgumentError(f"'{key}' must be one of {[choice.value for choice in choices]}") from None
 
 
-def _key(args: Mapping[str, Any]) -> MemoryKey:
-    scope = _choice(args, "scope", MemoryScope)
-    return MemoryKey(scope=scope, name=validate_name(_string(args, "name")))
+def _name(args: Mapping[str, Any]) -> str:
+    return validate_name(_string(args, "name"))
 
 
 class ReadTool:
     SCHEMA: ClassVar[JsonObject] = {
         "name": "pmem_read",
         "description": "Read one memory file listed in the memory index.",
-        "parameters": {
-            "type": "object",
-            "properties": {"scope": _SCOPE_PROPERTY, "name": _NAME_PROPERTY},
-            "required": ["scope", "name"],
-        },
+        "parameters": _NAME_ONLY,
     }
 
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
 
     def handle(self, args: Mapping[str, Any]) -> JsonObject:
-        record = self._store.read(_key(args))
+        record = self._store.read(_name(args))
         if record is None:
             return {"found": False}
         header = record.header
         return {
             "found": True,
-            "name": header.key.name,
-            "scope": header.key.scope.value,
+            "name": header.name,
             "type": header.type.value,
             "description": header.description,
             "updated": header.updated.isoformat(),
@@ -111,7 +103,6 @@ class WriteTool:
         "parameters": {
             "type": "object",
             "properties": {
-                "scope": _SCOPE_PROPERTY,
                 "name": _NAME_PROPERTY,
                 "type": {"type": "string", "enum": [t.value for t in MemoryType]},
                 "description": {
@@ -120,7 +111,7 @@ class WriteTool:
                 },
                 "body": {"type": "string", "description": "The fact, in markdown."},
             },
-            "required": ["scope", "name", "type", "description", "body"],
+            "required": ["name", "type", "description", "body"],
         },
     }
 
@@ -133,34 +124,29 @@ class WriteTool:
         self._clock = clock
 
     def handle(self, args: Mapping[str, Any]) -> JsonObject:
-        key = _key(args)
-        refusal = self._policy.refusal(key.scope)
+        refusal = self._policy.refusal()
         if refusal:
             return {"error": refusal}
-        memory_type = _choice(args, "type", MemoryType)
+        name = _name(args)
         record = MemoryRecord(
             header=MemoryHeader(
-                key=key,
+                name=name,
                 description=validate_description(_string(args, "description")),
-                type=memory_type,
+                type=_choice(args, "type", MemoryType),
                 updated=self._clock(),
             ),
             body=_string(args, "body"),
         )
         outcome = self._store.write(record)
-        self._on_write(key)
-        return {"result": outcome.value, "name": key.name, "scope": key.scope.value}
+        self._on_write(name)
+        return {"result": outcome.value, "name": name}
 
 
 class DeleteTool:
     SCHEMA: ClassVar[JsonObject] = {
         "name": "pmem_delete",
         "description": "Delete a memory that is wrong or no longer true.",
-        "parameters": {
-            "type": "object",
-            "properties": {"scope": _SCOPE_PROPERTY, "name": _NAME_PROPERTY},
-            "required": ["scope", "name"],
-        },
+        "parameters": _NAME_ONLY,
     }
 
     def __init__(self, store: MemoryStore, policy: WritePolicy, on_write: WriteListener) -> None:
@@ -169,13 +155,13 @@ class DeleteTool:
         self._on_write = on_write
 
     def handle(self, args: Mapping[str, Any]) -> JsonObject:
-        key = _key(args)
-        refusal = self._policy.refusal(key.scope)
+        refusal = self._policy.refusal()
         if refusal:
             return {"error": refusal}
-        deleted = self._store.delete(key)
+        name = _name(args)
+        deleted = self._store.delete(name)
         if deleted:
-            self._on_write(key)
+            self._on_write(name)
         return {"deleted": deleted}
 
 
@@ -186,19 +172,14 @@ class IndexTool:
             "List every memory with its description. Use when the index in the system prompt is "
             "truncated or may be out of date."
         ),
-        "parameters": {
-            "type": "object",
-            "properties": {"scope": {**_SCOPE_PROPERTY, "description": "Optional; omit for both scopes."}},
-        },
+        "parameters": {"type": "object", "properties": {}},
     }
 
     def __init__(self, store: MemoryStore) -> None:
         self._store = store
 
     def handle(self, args: Mapping[str, Any]) -> JsonObject:
-        scopes = [_choice(args, "scope", MemoryScope)] if args.get("scope") else list(MemoryScope)
-        headers = [header for scope in scopes for header in self._store.list_headers(scope)]
-        return {"index": IndexRenderer.render_all(headers)}
+        return {"index": IndexRenderer.render_all(self._store.list_headers())}
 
 
 TOOL_SCHEMAS: list[JsonObject] = [ReadTool.SCHEMA, WriteTool.SCHEMA, DeleteTool.SCHEMA, IndexTool.SCHEMA]

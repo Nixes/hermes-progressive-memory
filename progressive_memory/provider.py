@@ -14,14 +14,14 @@ from agent.memory_provider import MemoryProvider
 from .codec import YamlFrontmatterCodec
 from .config import CONFIG_SCHEMA, ProviderConfig, load_config, save_config
 from .index import IndexChanges, IndexRenderer, diff, snapshot
-from .models import MemoryHeader, MemoryKey, MemoryScope
+from .models import MemoryHeader
 from .policy import PRIMARY_CONTEXT, AgentContextWritePolicy
 from .prompts import OVERFLOW_HINT, changes_block, system_block
-from .scope import SessionIdentity, scope_roots
 from .store import FileMemoryStore, MemoryStore
 from .tools import TOOL_SCHEMAS, DeleteTool, IndexTool, ReadTool, ToolDispatcher, WriteTool
 
 PROVIDER_NAME = "progressive-memory"
+DATA_DIR_NAME = "progressive-memory"
 
 
 class _SessionState:
@@ -29,19 +29,19 @@ class _SessionState:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._baseline: dict[MemoryKey, MemoryHeader] = {}
-        self._own_writes: set[MemoryKey] = set()
+        self._baseline: dict[str, MemoryHeader] = {}
+        self._own_writes: set[str] = set()
 
-    def record_write(self, key: MemoryKey) -> None:
+    def record_write(self, name: str) -> None:
         with self._lock:
-            self._own_writes.add(key)
+            self._own_writes.add(name)
 
-    def reset(self, baseline: dict[MemoryKey, MemoryHeader]) -> None:
+    def reset(self, baseline: dict[str, MemoryHeader]) -> None:
         with self._lock:
             self._baseline = baseline
             self._own_writes.clear()
 
-    def changes(self, current: dict[MemoryKey, MemoryHeader]) -> IndexChanges:
+    def changes(self, current: dict[str, MemoryHeader]) -> IndexChanges:
         with self._lock:
             return diff(self._baseline, current, ignore=frozenset(self._own_writes))
 
@@ -60,7 +60,7 @@ class ProgressiveMemoryProvider(MemoryProvider):
     def __init__(self) -> None:
         self._session: _Session | None = None
 
-    # -- identity and availability -------------------------------------------------------------
+    # -- name and availability -----------------------------------------------------------------
 
     @property
     def name(self) -> str:
@@ -76,12 +76,8 @@ class ProgressiveMemoryProvider(MemoryProvider):
     def initialize(self, session_id: str, **kwargs: Any) -> None:
         hermes_home = Path(kwargs["hermes_home"])
         config = load_config(hermes_home)
-        identity = SessionIdentity(
-            platform=str(kwargs.get("platform") or "cli"),
-            user_id=_optional_str(kwargs.get("user_id")),
-        )
         agent_context = str(kwargs.get("agent_context") or PRIMARY_CONTEXT)
-        store = FileMemoryStore(scope_roots(hermes_home, identity), YamlFrontmatterCodec())
+        store = FileMemoryStore(hermes_home / DATA_DIR_NAME, YamlFrontmatterCodec())
         policy = AgentContextWritePolicy(agent_context=agent_context, config=config)
         state = _SessionState()
         self._session = _Session(
@@ -104,9 +100,9 @@ class ProgressiveMemoryProvider(MemoryProvider):
         session = self._session
         if session is None:
             return ""
-        headers_by_scope = self._headers_by_scope(session.store)
-        session.state.reset(snapshot(h for headers in headers_by_scope.values() for h in headers))
-        return system_block(session.renderer.render(headers_by_scope))
+        headers = session.store.list_headers()
+        session.state.reset(snapshot(headers))
+        return system_block(session.renderer.render(headers))
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         """Report memories that other sessions added, changed or deleted since session start.
@@ -117,8 +113,7 @@ class ProgressiveMemoryProvider(MemoryProvider):
         session = self._session
         if session is None:
             return ""
-        current = snapshot(h for headers in self._headers_by_scope(session.store).values() for h in headers)
-        changes = session.state.changes(current)
+        changes = session.state.changes(snapshot(session.store.list_headers()))
         return "" if changes.is_empty() else changes_block(changes.render())
 
     def on_session_switch(
@@ -155,16 +150,3 @@ class ProgressiveMemoryProvider(MemoryProvider):
 
     def save_config(self, values: dict[str, Any], hermes_home: str) -> None:
         save_config(Path(hermes_home), ProviderConfig.from_mapping(values))
-
-    # -- helpers -------------------------------------------------------------------------------
-
-    @staticmethod
-    def _headers_by_scope(store: MemoryStore) -> dict[MemoryScope, list[MemoryHeader]]:
-        return {scope: store.list_headers(scope) for scope in MemoryScope}
-
-
-def _optional_str(value: object) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None

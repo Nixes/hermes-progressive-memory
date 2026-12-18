@@ -7,111 +7,102 @@ from pathlib import Path
 import pytest
 
 from progressive_memory.codec import YamlFrontmatterCodec
-from progressive_memory.models import InvalidMemoryError, MemoryKey, MemoryRecord, MemoryScope
+from progressive_memory.models import InvalidMemoryError, MemoryRecord
 from progressive_memory.store import FileMemoryStore, WriteOutcome
 from tests.support import record
-
-USER_KEY = MemoryKey(MemoryScope.USER, "a-memory")
 
 
 class CountingCodec(YamlFrontmatterCodec):
     def __init__(self) -> None:
         self.decodes = 0
 
-    def decode(self, text: str, scope: MemoryScope) -> MemoryRecord:
+    def decode(self, text: str) -> MemoryRecord:
         self.decodes += 1
-        return super().decode(text, scope)
+        return super().decode(text)
 
 
-def test_creates_scope_directories(tmp_path: Path) -> None:
-    FileMemoryStore({MemoryScope.USER: tmp_path / "a" / "b"}, YamlFrontmatterCodec())
+def test_creates_the_directory(tmp_path: Path) -> None:
+    FileMemoryStore(tmp_path / "a" / "b", YamlFrontmatterCodec())
     assert (tmp_path / "a" / "b").is_dir()
 
 
 def test_write_creates_then_updates(store: FileMemoryStore) -> None:
     assert store.write(record()) is WriteOutcome.CREATED
     assert store.write(record(body="Changed")) is WriteOutcome.UPDATED
-    stored = store.read(USER_KEY)
+    stored = store.read("a-memory")
     assert stored is not None
     assert stored.body == "Changed"
 
 
 def test_read_returns_none_when_missing(store: FileMemoryStore) -> None:
-    assert store.read(USER_KEY) is None
+    assert store.read("a-memory") is None
 
 
 def test_delete_reports_whether_a_file_was_removed(store: FileMemoryStore) -> None:
     store.write(record())
-    assert store.delete(USER_KEY) is True
-    assert store.delete(USER_KEY) is False
-    assert store.read(USER_KEY) is None
-
-
-def test_scopes_are_separate(store: FileMemoryStore) -> None:
-    store.write(record("only-shared", scope=MemoryScope.SHARED))
-    assert store.list_headers(MemoryScope.USER) == []
-    assert [h.key.name for h in store.list_headers(MemoryScope.SHARED)] == ["only-shared"]
+    assert store.delete("a-memory") is True
+    assert store.delete("a-memory") is False
+    assert store.read("a-memory") is None
 
 
 def test_list_headers_is_sorted_by_name(store: FileMemoryStore) -> None:
     for name in ("charlie", "alpha", "bravo"):
         store.write(record(name))
-    assert [h.key.name for h in store.list_headers(MemoryScope.USER)] == ["alpha", "bravo", "charlie"]
+    assert [h.name for h in store.list_headers()] == ["alpha", "bravo", "charlie"]
 
 
 def test_listing_is_cached_until_a_file_changes(tmp_path: Path) -> None:
     codec = CountingCodec()
-    store = FileMemoryStore({MemoryScope.USER: tmp_path}, codec)
+    store = FileMemoryStore(tmp_path, codec)
     store.write(record())
-    store.list_headers(MemoryScope.USER)
-    store.list_headers(MemoryScope.USER)
+    store.list_headers()
+    store.list_headers()
     assert codec.decodes == 1
     store.write(record("another"))
-    store.list_headers(MemoryScope.USER)
+    store.list_headers()
     assert codec.decodes == 3
 
 
-def test_listing_detects_hand_edits(store: FileMemoryStore, tmp_path: Path) -> None:
+def test_listing_detects_hand_edits(store: FileMemoryStore, memory_dir: Path) -> None:
     store.write(record())
-    assert store.list_headers(MemoryScope.USER)[0].description == "A description"
-    path = tmp_path / "user" / "a-memory.md"
+    assert store.list_headers()[0].description == "A description"
+    path = memory_dir / "a-memory.md"
     path.write_text(path.read_text(encoding="utf-8").replace("A description", "Edited by hand"), "utf-8")
-    assert store.list_headers(MemoryScope.USER)[0].description == "Edited by hand"
+    assert store.list_headers()[0].description == "Edited by hand"
 
 
 def test_list_headers_returns_a_copy(store: FileMemoryStore) -> None:
     store.write(record())
-    store.list_headers(MemoryScope.USER).clear()
-    assert len(store.list_headers(MemoryScope.USER)) == 1
+    store.list_headers().clear()
+    assert len(store.list_headers()) == 1
 
 
 def test_listing_skips_corrupt_files(
-    store: FileMemoryStore, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    store: FileMemoryStore, memory_dir: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     store.write(record())
-    (tmp_path / "user" / "broken.md").write_text("no frontmatter", encoding="utf-8")
+    (memory_dir / "broken.md").write_text("no frontmatter", encoding="utf-8")
     with caplog.at_level(logging.WARNING):
-        headers = store.list_headers(MemoryScope.USER)
-    assert [h.key.name for h in headers] == ["a-memory"]
+        headers = store.list_headers()
+    assert [h.name for h in headers] == ["a-memory"]
     assert "broken.md" in caplog.text
 
 
-def test_listing_ignores_other_entries(store: FileMemoryStore, tmp_path: Path) -> None:
+def test_listing_ignores_other_entries(store: FileMemoryStore, memory_dir: Path) -> None:
     store.write(record())
-    root = tmp_path / "user"
-    (root / ".tmp-123.partial").write_text("half written", encoding="utf-8")
-    (root / "notes.txt").write_text("not a memory", encoding="utf-8")
-    (root / "directory.md").mkdir()
-    assert [h.key.name for h in store.list_headers(MemoryScope.USER)] == ["a-memory"]
+    (memory_dir / ".tmp-123.partial").write_text("half written", encoding="utf-8")
+    (memory_dir / "notes.txt").write_text("not a memory", encoding="utf-8")
+    (memory_dir / "directory.md").mkdir()
+    assert [h.name for h in store.list_headers()] == ["a-memory"]
 
 
 def test_invalid_names_never_reach_the_filesystem(store: FileMemoryStore) -> None:
     with pytest.raises(InvalidMemoryError):
-        store.read(MemoryKey(MemoryScope.USER, "../escape"))
+        store.read("../escape")
 
 
 def test_failed_write_keeps_the_old_file_and_cleans_up(
-    store: FileMemoryStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    store: FileMemoryStore, memory_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store.write(record(body="Original"))
 
@@ -122,7 +113,7 @@ def test_failed_write_keeps_the_old_file_and_cleans_up(
     with pytest.raises(OSError, match="disk full"):
         store.write(record(body="Replacement"))
     monkeypatch.undo()
-    stored = store.read(USER_KEY)
+    stored = store.read("a-memory")
     assert stored is not None
     assert stored.body == "Original"
-    assert sorted(p.name for p in (tmp_path / "user").iterdir()) == ["a-memory.md"]
+    assert sorted(p.name for p in memory_dir.iterdir()) == ["a-memory.md"]

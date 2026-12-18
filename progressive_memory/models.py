@@ -19,11 +19,6 @@ class MemoryType(StrEnum):
     REFERENCE = "reference"
 
 
-class MemoryScope(StrEnum):
-    USER = "user"
-    SHARED = "shared"
-
-
 class InvalidMemoryError(ValueError):
     """A memory name or header field violates the schema."""
 
@@ -46,16 +41,10 @@ def validate_description(description: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class MemoryKey:
-    scope: MemoryScope
-    name: str
-
-
-@dataclass(frozen=True, slots=True)
 class MemoryHeader:
-    """The part of a memory that appears in the index."""
+    """The part of a memory that appears in the index. ``name`` is unique across all memories."""
 
-    key: MemoryKey
+    name: str
     description: str
     type: MemoryType
     updated: date

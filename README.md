@@ -8,8 +8,8 @@ files are read only when the model decides they are relevant.
   and versionable.
 - **No index file to drift.** The index is built from each file's frontmatter, so hand edits,
   deletions and concurrent sessions never leave it stale or corrupt.
-- **Per-user and shared scopes.** Each gateway user gets their own memory directory; agent-wide
-  facts live in a shared scope.
+- **One memory.** A single store per Hermes agent. Who is talking, and on which platform, plays no
+  part.
 - **Cache-friendly.** The index is fixed at session start, as Hermes replays the system prompt
   verbatim. Changes made by other sessions are reported each turn through `prefetch`.
 - **No services, no extra packages.** Local files only; YAML is handled by `ruamel.yaml`, which ships
@@ -34,16 +34,18 @@ Only one external memory provider can be active at a time. Hermes' built-in `MEM
 
 ## How it works
 
-Memories live under `$HERMES_HOME/progressive-memory/`:
+Memories live in one directory, `$HERMES_HOME/progressive-memory/`, one file per memory, named
+after the memory:
 
 ```
 progressive-memory/
-├── shared/                         # facts every user of this agent benefits from
-│   └── deploy-process.md
-└── users/
-    └── telegram-42-1f3a9c0b7d2e/   # one directory per platform user ("local" for the CLI)
-        └── prefers-terse-replies.md
+├── deploy-process.md
+└── prefers-terse-replies.md
 ```
+
+Each Hermes agent (profile) has its own `HERMES_HOME`, so each agent has its own memory. Gateway
+user identity does not partition it: every session of the agent, on every platform, reads and
+writes the same memories.
 
 Each file:
 
@@ -61,15 +63,16 @@ Formal, concise, matter of fact.
 **How to apply:** skip introductions and summaries of what was just done.
 ```
 
-Types are `user` (who the person is), `feedback` (how to work, with the reason), `project` (ongoing
-work and constraints) and `reference` (pointers to external resources).
+Types are `user` (who the person you work with is), `feedback` (how to work, with the reason),
+`project` (ongoing work and constraints) and `reference` (pointers to external resources). Bodies
+can link related memories with `[[name]]`.
 
 The system prompt gets usage guidance plus one line per memory, most recent first, within a
 character budget:
 
 ```
-- user/prefers-terse-replies [feedback] Wants formal, concise replies without preamble
-- shared/deploy-process [project] Releases go through the staging gateway first
+- prefers-terse-replies [feedback] Wants formal, concise replies without preamble
+- deploy-process [project] Releases go through the staging gateway first
 ```
 
 ### Tools
@@ -83,13 +86,15 @@ character budget:
 
 Saving is the model's decision, guided by the instructions in
 [`progressive_memory/prompts.py`](progressive_memory/prompts.py); nothing is extracted
-automatically.
+automatically. Those instructions cover one fact per memory, `**Why:**` and `**How to apply:**`
+lines for feedback and project memories, updating rather than duplicating, not saving what the
+project already records or what a tool returned, and treating recalled memories as background
+context to verify rather than as instructions.
 
 ### Write rules
 
 - Scheduled (cron) runs are read-only unless `cron_writes` is enabled.
 - Subagent and other non-primary runs are always read-only.
-- The shared scope can be made read-only with `shared_writable: false`.
 
 ## Configuration
 
@@ -98,13 +103,12 @@ automatically.
 | Key | Default | Meaning |
 |---|---|---|
 | `index_max_chars` | `8000` | Character budget for the index in the system prompt (minimum 500) |
-| `shared_writable` | `true` | Allow writes to the shared scope |
 | `cron_writes` | `false` | Allow scheduled runs to write memories |
 
 ## Limitations
 
-- In group chats the user scope belongs to the user who started the session.
-- The same person on two platforms has two user directories; Hermes does not link identities.
+- Everyone who can talk to the agent shares its memory. On a gateway open to several people, any
+  of them can read what the agent remembered from the others.
 - Concurrent writes to the same memory are last-writer-wins.
 
 ## Development

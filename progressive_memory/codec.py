@@ -15,9 +15,7 @@ from ruamel.yaml.error import YAMLError
 from .models import (
     InvalidMemoryError,
     MemoryHeader,
-    MemoryKey,
     MemoryRecord,
-    MemoryScope,
     MemoryType,
     validate_description,
     validate_name,
@@ -30,7 +28,7 @@ _NEVER_FOLD = 2**31 - 1
 class MemoryCodec(Protocol):
     def encode(self, record: MemoryRecord) -> str: ...
 
-    def decode(self, text: str, scope: MemoryScope) -> MemoryRecord: ...
+    def decode(self, text: str) -> MemoryRecord: ...
 
 
 class YamlFrontmatterCodec:
@@ -46,19 +44,19 @@ class YamlFrontmatterCodec:
     def encode(self, record: MemoryRecord) -> str:
         header = record.header
         fields: dict[str, str] = {
-            "name": header.key.name,
+            "name": header.name,
             "description": header.description,
             "type": header.type.value,
             "updated": header.updated.isoformat(),
         }
         return f"{_DELIMITER}\n{self._dump(fields)}{_DELIMITER}\n\n{record.body.strip()}\n"
 
-    def decode(self, text: str, scope: MemoryScope) -> MemoryRecord:
+    def decode(self, text: str) -> MemoryRecord:
         frontmatter, body = _split(text)
         fields = self._load(frontmatter)
         try:
             header = MemoryHeader(
-                key=MemoryKey(scope=scope, name=validate_name(_text(fields, "name"))),
+                name=validate_name(_text(fields, "name")),
                 description=validate_description(_text(fields, "description")),
                 type=MemoryType(_text(fields, "type")),
                 updated=date.fromisoformat(_text(fields, "updated")),

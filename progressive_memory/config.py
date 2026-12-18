@@ -19,7 +19,6 @@ MIN_INDEX_CHARS = 500
 @dataclass(frozen=True, slots=True)
 class ProviderConfig:
     index_max_chars: int = 8000
-    shared_writable: bool = True
     cron_writes: bool = False
 
     @classmethod
@@ -33,7 +32,6 @@ class ProviderConfig:
             index_max_chars = defaults.index_max_chars
         return cls(
             index_max_chars=index_max_chars,
-            shared_writable=_as_bool(values.get("shared_writable", defaults.shared_writable)),
             cron_writes=_as_bool(values.get("cron_writes", defaults.cron_writes)),
         )
 
@@ -82,12 +80,6 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
         "type": "integer",
         "default": _DEFAULTS.index_max_chars,
         "minimum": MIN_INDEX_CHARS,
-    },
-    {
-        "key": "shared_writable",
-        "description": "Allow the agent to write agent-wide (shared) memories",
-        "type": "boolean",
-        "default": _DEFAULTS.shared_writable,
     },
     {
         "key": "cron_writes",

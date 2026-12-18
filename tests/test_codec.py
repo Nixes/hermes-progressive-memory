@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 
 from progressive_memory.codec import YamlFrontmatterCodec
-from progressive_memory.models import InvalidMemoryError, MemoryScope, MemoryType
+from progressive_memory.models import InvalidMemoryError, MemoryType
 from tests.support import record
 
 codec = YamlFrontmatterCodec()
@@ -14,7 +14,7 @@ codec = YamlFrontmatterCodec()
 @pytest.mark.parametrize("name", ["null", "true", "yes", "no", "on", "1", "1e3", "a"])
 def test_round_trips_names_yaml_could_misread(name: str) -> None:
     original = record(name)
-    assert codec.decode(codec.encode(original), MemoryScope.USER) == original
+    assert codec.decode(codec.encode(original)) == original
 
 
 @pytest.mark.parametrize(
@@ -31,12 +31,12 @@ def test_round_trips_names_yaml_could_misread(name: str) -> None:
 )
 def test_round_trips_awkward_descriptions(description: str) -> None:
     original = record(description=description)
-    assert codec.decode(codec.encode(original), MemoryScope.USER) == original
+    assert codec.decode(codec.encode(original)) == original
 
 
 def test_round_trips_body_containing_delimiter_lines() -> None:
     original = record(body="Before\n\n---\n\nAfter the delimiter")
-    assert codec.decode(codec.encode(original), MemoryScope.USER) == original
+    assert codec.decode(codec.encode(original)) == original
 
 
 def test_encode_writes_fields_in_fixed_order_and_quotes_the_date() -> None:
@@ -50,11 +50,6 @@ def test_encode_writes_fields_in_fixed_order_and_quotes_the_date() -> None:
         "---",
     ]
     assert text.endswith("\n\nBody text\n")
-
-
-def test_decode_uses_the_scope_given() -> None:
-    decoded = codec.decode(codec.encode(record()), MemoryScope.SHARED)
-    assert decoded.header.key.scope is MemoryScope.SHARED
 
 
 def test_decode_accepts_hand_edited_files() -> None:
@@ -71,8 +66,8 @@ def test_decode_accepts_hand_edited_files() -> None:
         "\r\n"
         "Body text\r\n"
     )
-    decoded = codec.decode(text, MemoryScope.USER)
-    assert decoded.header.key.name == "hand-edited"
+    decoded = codec.decode(text)
+    assert decoded.header.name == "hand-edited"
     assert decoded.header.description == "A folded description"
     assert decoded.header.type is MemoryType.PROJECT
     assert decoded.header.updated == date(2026, 12, 1)
@@ -100,4 +95,4 @@ _VALID_FIELDS = "name: x\ndescription: d\ntype: user\nupdated: 2026-01-01\n"
 )
 def test_decode_rejects_invalid_files(text: str, message: str) -> None:
     with pytest.raises(InvalidMemoryError, match=message):
-        codec.decode(text, MemoryScope.USER)
+        codec.decode(text)
